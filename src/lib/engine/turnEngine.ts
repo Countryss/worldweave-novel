@@ -198,7 +198,13 @@ export async function executeTurn(
     'simulating',
     `世界シミュレーター計算中（参照: 世界観${context.stats.selectedLore}件 / キャラ${context.stats.selectedChars}名）...`
   );
-  const step1Msgs = buildStep1Messages(story, context, parsedInput, settings.customStep1Prompt);
+  const step1Msgs = buildStep1Messages(
+    story,
+    context,
+    parsedInput,
+    settings.customStep1Prompt,
+    settings.globalStoryNotes
+  );
   const step1Res = await callStep1WithRetry<Step1Output>(
     step1Msgs,
     settings.step1,
@@ -239,7 +245,8 @@ export async function executeTurn(
     parsedInput,
     context.relevantLore.slice(0, 6).map((l) => l.content),
     settings.customStep2Prompt,
-    prefill
+    prefill,
+    settings.globalStoryNotes
   );
 
   const step2Res = await callOpenRouter({
@@ -320,7 +327,8 @@ export async function rerollStep2Only(
     parsedInput,
     context.relevantLore.map((l) => l.content),
     settings.customStep2Prompt,
-    prefill
+    prefill,
+    settings.globalStoryNotes
   );
 
   const step2Res = await callOpenRouter({

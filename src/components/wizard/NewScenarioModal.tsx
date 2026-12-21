@@ -366,6 +366,37 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
+          {/* Saved World Templates */}
+          {settings.worldTemplates.length > 0 && (
+            <div className="rounded-xl bg-emerald-950/20 border border-emerald-500/30 p-3 space-y-2">
+              <label className="text-xs font-medium text-emerald-300 block">
+                保存済み世界観テンプレートから呼び出す
+              </label>
+              <select
+                defaultValue=""
+                onChange={(e) => {
+                  const found = settings.worldTemplates.find((t) => t.id === e.target.value);
+                  if (!found) return;
+                  setSelectedGenre(found.genre);
+                  setTitle(found.name);
+                  setSynopsis(found.synopsis);
+                  setWorldTime(found.worldTime);
+                  setLocation(found.location);
+                  setLoreText(found.loreLines.join('\n'));
+                  setOpeningSummary(found.openingSummary);
+                }}
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-slate-100"
+              >
+                <option value="">-- 世界観テンプレを選択 --</option>
+                {settings.worldTemplates.map((wt) => (
+                  <option key={wt.id} value={wt.id}>
+                    {wt.name}（{wt.genre} / ルール{wt.loreLines.length}件）
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Genre Template Selector */}
           <div className="space-y-2">
             <label className="text-xs font-medium text-slate-400">ジャンルテンプレート</label>
@@ -447,7 +478,32 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
 
           {/* Protagonist */}
           <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-3.5 space-y-3">
-            <div className="text-xs font-semibold text-slate-300">主人公設定（異性愛・友情ルールの基準）</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-300">
+                主人公設定（異性愛・友情ルールの基準）
+              </div>
+              {settings.userTemplates.length > 0 && (
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const found = settings.userTemplates.find((t) => t.id === e.target.value);
+                    if (!found) return;
+                    setProtagName(found.protagonistName);
+                    setProtagGender(found.gender);
+                    setProtagDesc(found.description);
+                    setProtagSkills(found.skillsText);
+                  }}
+                  className="rounded-lg bg-slate-950 border border-sky-500/40 px-2.5 py-1 text-[11px] text-sky-200"
+                >
+                  <option value="">ユーザー設定テンプレから呼出...</option>
+                  {settings.userTemplates.map((ut) => (
+                    <option key={ut.id} value={ut.id}>
+                      {ut.name}（{ut.protagonistName}）
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">名前</label>
@@ -479,7 +535,7 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
               </div>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">立場・特徴</label>
+              <label className="block text-[11px] text-slate-400 mb-1">立場・特徴・年齢など</label>
               <input
                 value={protagDesc}
                 onChange={(e) => setProtagDesc(e.target.value)}

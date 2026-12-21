@@ -273,3 +273,50 @@ describe('openrouterQuota & billingGuard', () => {
   });
 });
 
+describe('globalStoryNotes precedence in prompts', () => {
+  it('injects global settings into Step 1 & Step 2 prompts with explicit story-specific override priority', async () => {
+    const { buildStep1Messages, buildStep2Messages } = await import('../engine/prompts');
+    const state = createBaseWorldState();
+    const story: Story = {
+      id: 'st_global',
+      title: 'テスト',
+      genre: 'modern',
+      synopsis: '',
+      protagonist: {
+        name: '太郎',
+        gender: 'male',
+        description: 'ユーザーは30歳。',
+        skills: [],
+        notes: '',
+      },
+      initialState: state,
+      currentState: state,
+      messages: [],
+      totalUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+      createdAt: 1,
+      updatedAt: 1,
+      revision: 1,
+    };
+
+    const parsed = parseUserInput('「おはよう」');
+    const ctx = retrieveRelevantContext(story, '「おはよう」');
+    const step1 = buildStep1Messages(story, ctx, parsed, undefined, 'ユーザーは20歳。');
+    expect(step1[1].content).toContain('ユーザーは20歳。');
+    expect(step1[1].content).toContain('個別物語側の設定を最優先');
+    expect(step1[1].content).toContain('ユーザーは30歳。');
+
+    const step2 = buildStep2Messages(
+      story,
+      { scene_goal: '挨拶', allowed_facts: [], forbidden_leaks: [], tone_and_pacing: '自然' },
+      parsed,
+      [],
+      undefined,
+      undefined,
+      'ユーザーは20歳。'
+    );
+    expect(step2[1].content).toContain('ユーザーは20歳。');
+    expect(step2[1].content).toContain('個別物語側の設定を最優先');
+  });
+});
+
+

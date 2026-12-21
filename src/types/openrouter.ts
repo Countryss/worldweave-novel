@@ -1,3 +1,28 @@
+import type { Gender, GenreKey } from './story';
+
+export interface WorldTemplate {
+  id: string;
+  name: string;
+  genre: GenreKey;
+  synopsis: string;
+  worldTime: string;
+  location: string;
+  openingSummary: string;
+  loreLines: string[];
+  updatedAt: number;
+}
+
+export interface UserTemplate {
+  id: string;
+  name: string;
+  protagonistName: string;
+  gender: Gender;
+  description: string;
+  skillsText: string;
+  notes: string;
+  updatedAt: number;
+}
+
 export interface ProviderRoutingConfig {
   order: string[];
   ignore: string[];
@@ -55,6 +80,11 @@ export interface AppSettings {
   /** Custom system prompt overrides (empty = use built-in defaults) */
   customStep1Prompt: string;
   customStep2Prompt: string;
+  /** Global story defaults applied to all stories unless overridden by story-specific settings */
+  globalStoryNotes: string;
+  /** Reusable world & protagonist templates */
+  worldTemplates: WorldTemplate[];
+  userTemplates: UserTemplate[];
   /** God Mode (Debug): reveals true_event_log, causality_ledger, hidden character states, thinking_summary */
   godMode: boolean;
   /** Typography preferences for novel stream */
@@ -182,6 +212,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultPlainTextType: 'action',
   customStep1Prompt: '',
   customStep2Prompt: '',
+  globalStoryNotes: '',
+  worldTemplates: [],
+  userTemplates: [],
   godMode: false,
   fontFamily: 'serif',
   fontSize: 'base',

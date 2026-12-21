@@ -28,12 +28,13 @@ import {
   encryptSettingsBundle,
 } from '../../lib/crypto/settingsExport';
 import { evaluateBillingGuard } from '../../lib/api/openrouterQuota';
+import { GlobalTemplatesSection } from './GlobalTemplatesSection';
 
 interface SettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'ai' | 'sync' | 'display';
+type SettingsTab = 'ai' | 'global' | 'sync' | 'display';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const {
@@ -139,12 +140,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         </div>
 
         {/* Tabs */}
-        <div className="grid grid-cols-3 gap-1 px-5 pt-3 pb-2 border-b border-slate-800/80 bg-slate-900/40">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 px-5 pt-3 pb-2 border-b border-slate-800/80 bg-slate-900/40">
           {(
             [
               { id: 'ai', label: 'AI・プロバイダー' },
+              { id: 'global', label: 'グローバル・テンプレ' },
               { id: 'sync', label: 'Gist同期・移行' },
-              { id: 'display', label: '表示・神視点' },
+              { id: 'display', label: '表示・課金・神視点' },
             ] as const
           ).map((t) => (
             <button
@@ -163,6 +165,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+          {tab === 'global' && <GlobalTemplatesSection />}
           {tab === 'ai' && (
             <>
               {/* OpenRouter API Key */}

@@ -88,11 +88,22 @@ function formatGenderJa(g: 'male' | 'female' | 'other'): string {
   return 'その他';
 }
 
+function buildGlobalNotesSection(globalStoryNotes?: string): string {
+  const trimmed = globalStoryNotes?.trim();
+  if (!trimmed) return '';
+  return `
+=== グローバル設定（全物語共通のデフォルト） ===
+※絶対ルール：以下のグローバル設定と、個別の物語設定（主人公プロフィール・世界観台帳・本文の確定事実）が矛盾・競合する場合は、必ず【個別物語側の設定を最優先】し、競合しない項目のみ適用すること。
+${trimmed}
+`;
+}
+
 export function buildStep1Messages(
   story: Story,
   context: RetrievedContext,
   parsedInput: ParsedUserInput,
-  customSystemPrompt?: string
+  customSystemPrompt?: string,
+  globalStoryNotes?: string
 ): ChatMessage[] {
   const systemContent = (customSystemPrompt?.trim() || DEFAULT_STEP1_SYSTEM_PROMPT) + '\n\n' + STEP1_SCHEMA_GUIDE;
 
@@ -145,13 +156,15 @@ export function buildStep1Messages(
   const protagonistSkills =
     story.protagonist.skills.map((s) => `${s.name}Lv${s.level}`).join('・') || '特記なし';
 
-  const userPayload = `=== 物語基本情報 ===
+  const globalSection = buildGlobalNotesSection(globalStoryNotes);
+
+  const userPayload = `=== 物語基本情報（個別設定・最優先） ===
 タイトル: ${story.title}
 現在時刻: ${story.currentState.worldTime}
 主人公: ${story.protagonist.name}（性別: ${formatGenderJa(story.protagonist.gender)}）
-主人公設定: ${story.protagonist.description} / 技能: ${protagonistSkills}
+主人公設定: ${story.protagonist.description}${story.protagonist.notes ? ` / 補足: ${story.protagonist.notes}` : ''} / 技能: ${protagonistSkills}
 ※重要：主人公は「${formatGenderJa(story.protagonist.gender)}」のため、同性キャラへの恋愛感情は禁止（友情・信頼として扱う）。
-
+${globalSection}
 === 観測済み状況（表） ===
 現在地: ${story.currentState.observedStatus.currentLocation}
 サマリー: ${story.currentState.observedStatus.summary}
@@ -196,7 +209,8 @@ export function buildStep2Messages(
   parsedInput: ParsedUserInput,
   relevantLoreText: string[],
   customSystemPrompt?: string,
-  assistantPrefill?: string
+  assistantPrefill?: string,
+  globalStoryNotes?: string
 ): ChatMessage[] {
   const systemContent = customSystemPrompt?.trim() || DEFAULT_STEP2_SYSTEM_PROMPT;
 
@@ -244,12 +258,14 @@ export function buildStep2Messages(
         .map((s) => (s.type === 'dialogue' ? `「${s.content}」` : s.content))
         .join('\n');
 
-  const userPayload = `=== 場面情報（ユーザー視点） ===
+  const globalSection = buildGlobalNotesSection(globalStoryNotes);
+
+  const userPayload = `=== 場面情報（ユーザー視点・個別設定最優先） ===
 時刻: ${story.currentState.worldTime}
 現在地: ${story.currentState.observedStatus.currentLocation}
-主人公: ${story.protagonist.name}（${formatGenderJa(story.protagonist.gender)}）
+主人公: ${story.protagonist.name}（${formatGenderJa(story.protagonist.gender)}）${story.protagonist.description ? ` / ${story.protagonist.description}` : ''}${story.protagonist.notes ? ` / ${story.protagonist.notes}` : ''}
 観測状況: ${story.currentState.observedStatus.summary}
-
+${globalSection}
 === 関連する世界観メモ ===
 ${relevantLoreText.length > 0 ? relevantLoreText.map((l) => `- ${l}`).join('\n') : '（特記なし）'}
 

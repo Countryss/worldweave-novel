@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  BookmarkPlus,
   BookOpen,
   Clock,
   Compass,
@@ -26,11 +27,17 @@ type TabKey = 'status' | 'lore' | 'god';
 
 export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
   const { activeStory, updateCurrentWorldState } = useStoryStore();
-  const { settings } = useSettingsStore();
+  const { settings, saveWorldTemplate, saveUserTemplate } = useSettingsStore();
   const [tab, setTab] = useState<TabKey>('status');
   const [newLoreText, setNewLoreText] = useState('');
   const [newLoreCat, setNewLoreCat] = useState('世界設定');
   const [eventFilter, setEventFilter] = useState<'all' | 'public' | 'hidden'>('all');
+  const [saveToast, setSaveToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setSaveToast(msg);
+    setTimeout(() => setSaveToast(null), 3000);
+  };
 
   if (!activeStory) {
     return (
@@ -39,6 +46,44 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
       </div>
     );
   }
+
+  const handleSaveCurrentUserAsTemplate = () => {
+    const defaultName = `${activeStory.protagonist.name}（${activeStory.title}）`;
+    const name = window.prompt('ユーザー設定テンプレート名を入力してください:', defaultName);
+    if (!name || !name.trim()) return;
+    const skillsText = activeStory.protagonist.skills
+      .map((s) => `${s.name}:${s.level}`)
+      .join(', ');
+    saveUserTemplate({
+      id: `utpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: name.trim(),
+      protagonistName: activeStory.protagonist.name,
+      gender: activeStory.protagonist.gender,
+      description: activeStory.protagonist.description,
+      skillsText,
+      notes: activeStory.protagonist.notes,
+      updatedAt: Date.now(),
+    });
+    showToast(`ユーザー設定テンプレ「${name.trim()}」を保存しました`);
+  };
+
+  const handleSaveCurrentWorldAsTemplate = () => {
+    const defaultName = `${activeStory.title}の世界観`;
+    const name = window.prompt('世界観テンプレート名を入力してください:', defaultName);
+    if (!name || !name.trim()) return;
+    saveWorldTemplate({
+      id: `wtpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: name.trim(),
+      genre: activeStory.genre,
+      synopsis: activeStory.synopsis,
+      worldTime: activeStory.currentState.worldTime,
+      location: activeStory.currentState.observedStatus.currentLocation,
+      openingSummary: activeStory.currentState.observedStatus.summary,
+      loreLines: activeStory.currentState.worldLore.map((l) => l.content),
+      updatedAt: Date.now(),
+    });
+    showToast(`世界観テンプレ「${name.trim()}」を保存しました`);
+  };
 
   const state = activeStory.currentState;
   const protagonistGender = activeStory.protagonist.gender;
@@ -144,6 +189,12 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+        {saveToast && (
+          <div className="rounded-lg bg-emerald-950/70 border border-emerald-500/40 px-3 py-2 text-[11px] text-emerald-200 font-medium">
+            {saveToast}
+          </div>
+        )}
+
         {/* TAB 1: Observed Status & Characters (Fog of War Surface) */}
         {effectiveTab === 'status' && (
           <>
@@ -161,17 +212,42 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
               <p className="text-xs text-slate-300/95 leading-relaxed pt-1 border-t border-slate-800/70">
                 {state.observedStatus.summary}
               </p>
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentWorldAsTemplate}
+                  className="px-2 py-1 rounded-md bg-slate-800/90 hover:bg-emerald-700/40 border border-slate-700/80 text-[10px] text-emerald-300 flex items-center gap-1 transition-colors"
+                >
+                  <BookmarkPlus className="w-3 h-3" />
+                  現在の世界観をテンプレ保存
+                </button>
+              </div>
             </section>
 
             {/* Protagonist brief */}
-            <section className="rounded-xl bg-slate-900/50 border border-slate-800/80 p-3 space-y-1">
-              <div className="text-[11px] font-medium text-slate-400">主人公</div>
+            <section className="rounded-xl bg-slate-900/50 border border-slate-800/80 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-medium text-slate-400">主人公</div>
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentUserAsTemplate}
+                  className="px-2 py-0.5 rounded-md bg-slate-800/90 hover:bg-sky-700/40 border border-slate-700/80 text-[10px] text-sky-300 flex items-center gap-1 transition-colors"
+                >
+                  <BookmarkPlus className="w-3 h-3" />
+                  ユーザー設定をテンプレ保存
+                </button>
+              </div>
               <div className="text-xs font-semibold text-slate-100">
                 {activeStory.protagonist.name}
                 <span className="ml-1.5 font-normal text-slate-400">
                   （{protagonistGender === 'male' ? '男性' : protagonistGender === 'female' ? '女性' : 'その他'}）
                 </span>
               </div>
+              {activeStory.protagonist.description && (
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  {activeStory.protagonist.description}
+                </p>
+              )}
               {activeStory.protagonist.skills.length > 0 && (
                 <div className="flex flex-wrap gap-1 pt-1">
                   {activeStory.protagonist.skills.map((sk) => (
@@ -274,6 +350,15 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
         {/* TAB 2: World Lore Ledger */}
         {effectiveTab === 'lore' && (
           <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleSaveCurrentWorldAsTemplate}
+              className="w-full py-2 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-500/35 text-emerald-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              現在の世界観設定をテンプレート保存
+            </button>
+
             <form onSubmit={handleAddLore} className="space-y-2 rounded-xl bg-slate-900/70 border border-slate-800 p-3">
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
                 <BookOpen className="w-3.5 h-3.5 text-indigo-400" />

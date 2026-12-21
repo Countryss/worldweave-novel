@@ -6,6 +6,8 @@ import {
   type BillingGuardSettings,
   type ModelPreset,
   type StepConfig,
+  type UserTemplate,
+  type WorldTemplate,
 } from '../types/openrouter';
 import {
   fetchOpenRouterKeyQuota,
@@ -58,6 +60,10 @@ function loadInitialSettings(): AppSettings {
         },
       },
       billingGuard: mergedBillingGuard,
+      globalStoryNotes:
+        typeof parsed.globalStoryNotes === 'string' ? parsed.globalStoryNotes : '',
+      worldTemplates: Array.isArray(parsed.worldTemplates) ? parsed.worldTemplates : [],
+      userTemplates: Array.isArray(parsed.userTemplates) ? parsed.userTemplates : [],
       customPresets: Array.isArray(parsed.customPresets) ? parsed.customPresets : [],
     };
   } catch {
@@ -87,6 +93,10 @@ interface SettingsState {
   toggleGodMode: () => void;
   addCustomPreset: (preset: ModelPreset) => void;
   removeCustomPreset: (presetId: string) => void;
+  saveWorldTemplate: (tpl: WorldTemplate) => void;
+  deleteWorldTemplate: (id: string) => void;
+  saveUserTemplate: (tpl: UserTemplate) => void;
+  deleteUserTemplate: (id: string) => void;
   getAllPresets: () => ModelPreset[];
   importSettings: (patch: Partial<AppSettings>) => void;
 
@@ -182,6 +192,48 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const next = {
         ...state.settings,
         customPresets: state.settings.customPresets.filter((p) => p.id !== presetId),
+      };
+      persistSettings(next);
+      return { settings: next };
+    }),
+
+  saveWorldTemplate: (tpl) =>
+    set((state) => {
+      const existing = state.settings.worldTemplates.filter((t) => t.id !== tpl.id);
+      const next = {
+        ...state.settings,
+        worldTemplates: [tpl, ...existing],
+      };
+      persistSettings(next);
+      return { settings: next };
+    }),
+
+  deleteWorldTemplate: (id) =>
+    set((state) => {
+      const next = {
+        ...state.settings,
+        worldTemplates: state.settings.worldTemplates.filter((t) => t.id !== id),
+      };
+      persistSettings(next);
+      return { settings: next };
+    }),
+
+  saveUserTemplate: (tpl) =>
+    set((state) => {
+      const existing = state.settings.userTemplates.filter((t) => t.id !== tpl.id);
+      const next = {
+        ...state.settings,
+        userTemplates: [tpl, ...existing],
+      };
+      persistSettings(next);
+      return { settings: next };
+    }),
+
+  deleteUserTemplate: (id) =>
+    set((state) => {
+      const next = {
+        ...state.settings,
+        userTemplates: state.settings.userTemplates.filter((t) => t.id !== id),
       };
       persistSettings(next);
       return { settings: next };
