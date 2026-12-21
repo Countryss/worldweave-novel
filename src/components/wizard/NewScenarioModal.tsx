@@ -1,9 +1,13 @@
 import React, { useState } from 'react';
-import { Loader2, Sparkles, X } from 'lucide-react';
+import { Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
 import { useStoryStore } from '../../store/useStoryStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { callOpenRouter } from '../../lib/api/openrouter';
 import { parseAndValidateJson } from '../../lib/api/jsonRepair';
+import {
+  optimizeUserSettings,
+  optimizeWorldSettings,
+} from '../../lib/engine/settingOptimizer';
 import { z } from 'zod';
 import type { Gender, GenreKey, Story, WorldState } from '../../types/story';
 
@@ -208,6 +212,91 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
   const [aiIdea, setAiIdea] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+
+  const [optUserLoading, setOptUserLoading] = useState(false);
+  const [optUserMsg, setOptUserMsg] = useState<string | null>(null);
+  const [optUserErr, setOptUserErr] = useState<string | null>(null);
+  const [prevUserState, setPrevUserState] = useState<{
+    name: string;
+    gender: Gender;
+    desc: string;
+    skills: string;
+  } | null>(null);
+
+  const [optWorldLoading, setOptWorldLoading] = useState(false);
+  const [optWorldMsg, setOptWorldMsg] = useState<string | null>(null);
+  const [optWorldErr, setOptWorldErr] = useState<string | null>(null);
+  const [prevWorldState, setPrevWorldState] = useState<{
+    synopsis: string;
+    worldTime: string;
+    location: string;
+    loreText: string;
+    openingSummary: string;
+  } | null>(null);
+
+  const handleOptimizeUser = async () => {
+    setOptUserLoading(true);
+    setOptUserErr(null);
+    setOptUserMsg(null);
+    try {
+      setPrevUserState({
+        name: protagName,
+        gender: protagGender,
+        desc: protagDesc,
+        skills: protagSkills,
+      });
+      const res = await optimizeUserSettings({
+        protagonistName: protagName,
+        gender: protagGender,
+        description: protagDesc,
+        skillsText: protagSkills,
+      });
+      setProtagName(res.protagonistName);
+      setProtagGender(res.gender);
+      setProtagDesc(res.description);
+      setProtagSkills(res.skillsText);
+      setOptUserMsg(res.changeNote);
+    } catch (err) {
+      setOptUserErr(err instanceof Error ? err.message : '最適化に失敗しました');
+    } finally {
+      setOptUserLoading(false);
+    }
+  };
+
+  const handleOptimizeWorld = async () => {
+    setOptWorldLoading(true);
+    setOptWorldErr(null);
+    setOptWorldMsg(null);
+    try {
+      setPrevWorldState({
+        synopsis,
+        worldTime,
+        location,
+        loreText,
+        openingSummary,
+      });
+      const res = await optimizeWorldSettings({
+        synopsis,
+        worldTime,
+        location,
+        openingSummary,
+        loreLines: loreText
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean),
+      });
+      setSynopsis(res.synopsis);
+      setWorldTime(res.worldTime);
+      setLocation(res.location);
+      setLoreText(res.loreLines.join('\n'));
+      setOpeningSummary(res.openingSummary);
+      setOptWorldMsg(res.changeNote);
+    } catch (err) {
+      setOptWorldErr(err instanceof Error ? err.message : '最適化に失敗しました');
+    } finally {
+      setOptWorldLoading(false);
+    }
+  };
 
   const applyTemplate = (tpl: GenreTemplate) => {
     setSelectedGenre(tpl.genre);
@@ -482,28 +571,63 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
               <div className="text-xs font-semibold text-slate-300">
                 主人公設定（異性愛・友情ルールの基準）
               </div>
-              {settings.userTemplates.length > 0 && (
-                <select
-                  defaultValue=""
-                  onChange={(e) => {
-                    const found = settings.userTemplates.find((t) => t.id === e.target.value);
-                    if (!found) return;
-                    setProtagName(found.protagonistName);
-                    setProtagGender(found.gender);
-                    setProtagDesc(found.description);
-                    setProtagSkills(found.skillsText);
-                  }}
-                  className="rounded-lg bg-slate-950 border border-sky-500/40 px-2.5 py-1 text-[11px] text-sky-200"
+              <div className="flex flex-wrap items-center gap-1.5">
+                {prevUserState && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProtagName(prevUserState.name);
+                      setProtagGender(prevUserState.gender);
+                      setProtagDesc(prevUserState.desc);
+                      setProtagSkills(prevUserState.skills);
+                      setPrevUserState(null);
+                      setOptUserMsg(null);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 text-[10px] text-slate-300 flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" /> 元に戻す
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleOptimizeUser()}
+                  disabled={optUserLoading}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600/85 hover:bg-indigo-600 disabled:opacity-40 text-white text-[11px] font-medium flex items-center gap-1"
+                  title="Step 1 AIでルールに沿った簡潔な表現へ最適化（情報欠落なし）"
                 >
-                  <option value="">ユーザー設定テンプレから呼出...</option>
-                  {settings.userTemplates.map((ut) => (
-                    <option key={ut.id} value={ut.id}>
-                      {ut.name}（{ut.protagonistName}）
-                    </option>
-                  ))}
-                </select>
-              )}
+                  {optUserLoading ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  Step 1 AIで最適化
+                </button>
+                {settings.userTemplates.length > 0 && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const found = settings.userTemplates.find((t) => t.id === e.target.value);
+                      if (!found) return;
+                      setProtagName(found.protagonistName);
+                      setProtagGender(found.gender);
+                      setProtagDesc(found.description);
+                      setProtagSkills(found.skillsText);
+                    }}
+                    className="rounded-lg bg-slate-950 border border-sky-500/40 px-2.5 py-1 text-[11px] text-sky-200"
+                  >
+                    <option value="">ユーザー設定テンプレから呼出...</option>
+                    {settings.userTemplates.map((ut) => (
+                      <option key={ut.id} value={ut.id}>
+                        {ut.name}（{ut.protagonistName}）
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
             </div>
+            {optUserMsg && <p className="text-[11px] text-emerald-300">✓ {optUserMsg}</p>}
+            {optUserErr && <p className="text-[11px] text-rose-400">{optUserErr}</p>}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">名前</label>
@@ -545,9 +669,50 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
           </div>
 
           {/* World Lore & Opening */}
-          <div className="space-y-2.5">
+          <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-300">世界観台帳・冒頭の状況</div>
+              <div className="flex items-center gap-1.5">
+                {prevWorldState && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSynopsis(prevWorldState.synopsis);
+                      setWorldTime(prevWorldState.worldTime);
+                      setLocation(prevWorldState.location);
+                      setLoreText(prevWorldState.loreText);
+                      setOpeningSummary(prevWorldState.openingSummary);
+                      setPrevWorldState(null);
+                      setOptWorldMsg(null);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 text-[10px] text-slate-300 flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" /> 元に戻す
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleOptimizeWorld()}
+                  disabled={optWorldLoading}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600/85 hover:bg-indigo-600 disabled:opacity-40 text-white text-[11px] font-medium flex items-center gap-1"
+                  title="Step 1 AIで情報を削らずに簡潔な世界観ルールへ最適化"
+                >
+                  {optWorldLoading ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  Step 1 AIで最適化
+                </button>
+              </div>
+            </div>
+            {optWorldMsg && <p className="text-[11px] text-emerald-300">✓ {optWorldMsg}</p>}
+            {optWorldErr && <p className="text-[11px] text-rose-400">{optWorldErr}</p>}
+
             <div>
-              <label className="block text-xs text-slate-400 mb-1">初期世界観台帳（1行に1ルール）</label>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                初期世界観台帳（1行に1ルール・自由記述後に最適化可）
+              </label>
               <textarea
                 rows={3}
                 value={loreText}
@@ -556,7 +721,7 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">冒頭の状況（ユーザー視点）</label>
+              <label className="block text-[11px] text-slate-400 mb-1">冒頭の状況（ユーザー視点）</label>
               <textarea
                 rows={2}
                 value={openingSummary}

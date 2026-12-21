@@ -6,6 +6,7 @@ import {
   Compass,
   Eye,
   Heart,
+  Loader2,
   MapPin,
   Plus,
   Shield,
@@ -17,6 +18,7 @@ import {
 import { useStoryStore } from '../../store/useStoryStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { describeSkillLevel } from '../../lib/engine/ledgerMerger';
+import { optimizeWorldSettings } from '../../lib/engine/settingOptimizer';
 import type { CausalityStatus } from '../../types/story';
 
 interface StatusPanelProps {
@@ -33,6 +35,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
   const [newLoreCat, setNewLoreCat] = useState('世界設定');
   const [eventFilter, setEventFilter] = useState<'all' | 'public' | 'hidden'>('all');
   const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [optimizingLore, setOptimizingLore] = useState(false);
 
   const showToast = (msg: string) => {
     setSaveToast(msg);
@@ -83,6 +86,35 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
       updatedAt: Date.now(),
     });
     showToast(`世界観テンプレ「${name.trim()}」を保存しました`);
+  };
+
+  const handleOptimizeCurrentLore = async () => {
+    if (activeStory.currentState.worldLore.length === 0) return;
+    setOptimizingLore(true);
+    try {
+      const res = await optimizeWorldSettings({
+        synopsis: activeStory.synopsis,
+        worldTime: activeStory.currentState.worldTime,
+        location: activeStory.currentState.observedStatus.currentLocation,
+        openingSummary: activeStory.currentState.observedStatus.summary,
+        loreLines: activeStory.currentState.worldLore.map((l) => l.content),
+      });
+      await updateCurrentWorldState((s) => {
+        s.worldLore = res.loreLines.map((content, idx) => ({
+          id: `lore_opt_${Date.now().toString(36)}_${idx}`,
+          category: '世界設定',
+          content,
+          keywords: [],
+          createdTurn: activeStory.messages.length,
+        }));
+        return s;
+      });
+      showToast(`Step 1 AIで最適化しました: ${res.changeNote}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '最適化に失敗しました');
+    } finally {
+      setOptimizingLore(false);
+    }
   };
 
   const state = activeStory.currentState;
@@ -350,14 +382,30 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
         {/* TAB 2: World Lore Ledger */}
         {effectiveTab === 'lore' && (
           <div className="space-y-3">
-            <button
-              type="button"
-              onClick={handleSaveCurrentWorldAsTemplate}
-              className="w-full py-2 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-500/35 text-emerald-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              現在の世界観設定をテンプレート保存
-            </button>
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={handleSaveCurrentWorldAsTemplate}
+                className="w-full py-2 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-500/35 text-emerald-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                現在の世界観設定をテンプレート保存
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleOptimizeCurrentLore()}
+                disabled={optimizingLore || state.worldLore.length === 0}
+                className="w-full py-2 rounded-xl bg-indigo-950/45 hover:bg-indigo-900/50 disabled:opacity-40 border border-indigo-500/35 text-indigo-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                title="蓄積した世界観ルールを Step 1 AI で情報欠落なく簡潔に整理"
+              >
+                {optimizingLore ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                現在の世界観台帳を Step 1 AIで最適化
+              </button>
+            </div>
 
             <form onSubmit={handleAddLore} className="space-y-2 rounded-xl bg-slate-900/70 border border-slate-800 p-3">
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-300">

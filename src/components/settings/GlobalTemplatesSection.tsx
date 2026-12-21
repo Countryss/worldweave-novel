@@ -1,6 +1,23 @@
 import React, { useState } from 'react';
-import { BookOpen, Check, Edit3, Globe, Plus, Trash2, User, X } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  Edit3,
+  Globe,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import {
+  optimizeGlobalNotes,
+  optimizeUserSettings,
+  optimizeWorldSettings,
+} from '../../lib/engine/settingOptimizer';
 import type { UserTemplate, WorldTemplate } from '../../types/openrouter';
 import type { Gender, GenreKey } from '../../types/story';
 
@@ -18,9 +35,46 @@ export const GlobalTemplatesSection: React.FC = () => {
     deleteUserTemplate,
   } = useSettingsStore();
 
+  // Global notes optimizer state
+  const [globalOptLoading, setGlobalOptLoading] = useState(false);
+  const [globalOptMsg, setGlobalOptMsg] = useState<string | null>(null);
+  const [globalOptErr, setGlobalOptErr] = useState<string | null>(null);
+  const [prevGlobalNotes, setPrevGlobalNotes] = useState<string | null>(null);
+
+  // World template edit & optimizer state
   const [editingWorld, setEditingWorld] = useState<WorldTemplate | null>(null);
   const [worldLoreDraft, setWorldLoreDraft] = useState('');
+  const [worldOptLoading, setWorldOptLoading] = useState(false);
+  const [worldOptMsg, setWorldOptMsg] = useState<string | null>(null);
+  const [worldOptErr, setWorldOptErr] = useState<string | null>(null);
+  const [prevWorldDraft, setPrevWorldDraft] = useState<{
+    tpl: WorldTemplate;
+    lore: string;
+  } | null>(null);
+
+  // User template edit & optimizer state
   const [editingUser, setEditingUser] = useState<UserTemplate | null>(null);
+  const [userOptLoading, setUserOptLoading] = useState(false);
+  const [userOptMsg, setUserOptMsg] = useState<string | null>(null);
+  const [userOptErr, setUserOptErr] = useState<string | null>(null);
+  const [prevUserDraft, setPrevUserDraft] = useState<UserTemplate | null>(null);
+
+  const handleOptimizeGlobal = async () => {
+    setGlobalOptLoading(true);
+    setGlobalOptErr(null);
+    setGlobalOptMsg(null);
+    try {
+      const before = settings.globalStoryNotes;
+      const res = await optimizeGlobalNotes(before);
+      setPrevGlobalNotes(before);
+      updateSettings({ globalStoryNotes: res.optimizedText });
+      setGlobalOptMsg(res.changeNote);
+    } catch (err) {
+      setGlobalOptErr(err instanceof Error ? err.message : '最適化に失敗しました');
+    } finally {
+      setGlobalOptLoading(false);
+    }
+  };
 
   const openNewWorld = () => {
     setEditingWorld({
@@ -35,11 +89,50 @@ export const GlobalTemplatesSection: React.FC = () => {
       updatedAt: Date.now(),
     });
     setWorldLoreDraft('');
+    setWorldOptMsg(null);
+    setWorldOptErr(null);
+    setPrevWorldDraft(null);
   };
 
   const openEditWorld = (tpl: WorldTemplate) => {
     setEditingWorld({ ...tpl });
     setWorldLoreDraft(tpl.loreLines.join('\n'));
+    setWorldOptMsg(null);
+    setWorldOptErr(null);
+    setPrevWorldDraft(null);
+  };
+
+  const handleOptimizeWorld = async () => {
+    if (!editingWorld) return;
+    setWorldOptLoading(true);
+    setWorldOptErr(null);
+    setWorldOptMsg(null);
+    try {
+      setPrevWorldDraft({ tpl: { ...editingWorld }, lore: worldLoreDraft });
+      const res = await optimizeWorldSettings({
+        synopsis: editingWorld.synopsis,
+        worldTime: editingWorld.worldTime,
+        location: editingWorld.location,
+        openingSummary: editingWorld.openingSummary,
+        loreLines: worldLoreDraft
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean),
+      });
+      setEditingWorld({
+        ...editingWorld,
+        synopsis: res.synopsis,
+        worldTime: res.worldTime,
+        location: res.location,
+        openingSummary: res.openingSummary,
+      });
+      setWorldLoreDraft(res.loreLines.join('\n'));
+      setWorldOptMsg(res.changeNote);
+    } catch (err) {
+      setWorldOptErr(err instanceof Error ? err.message : '最適化に失敗しました');
+    } finally {
+      setWorldOptLoading(false);
+    }
   };
 
   const handleSaveWorld = (e: React.FormEvent) => {
@@ -68,10 +161,46 @@ export const GlobalTemplatesSection: React.FC = () => {
       notes: '',
       updatedAt: Date.now(),
     });
+    setUserOptMsg(null);
+    setUserOptErr(null);
+    setPrevUserDraft(null);
   };
 
   const openEditUser = (tpl: UserTemplate) => {
     setEditingUser({ ...tpl });
+    setUserOptMsg(null);
+    setUserOptErr(null);
+    setPrevUserDraft(null);
+  };
+
+  const handleOptimizeUser = async () => {
+    if (!editingUser) return;
+    setUserOptLoading(true);
+    setUserOptErr(null);
+    setUserOptMsg(null);
+    try {
+      setPrevUserDraft({ ...editingUser });
+      const res = await optimizeUserSettings({
+        protagonistName: editingUser.protagonistName,
+        gender: editingUser.gender,
+        description: editingUser.description,
+        skillsText: editingUser.skillsText,
+        notes: editingUser.notes,
+      });
+      setEditingUser({
+        ...editingUser,
+        protagonistName: res.protagonistName,
+        gender: res.gender,
+        description: res.description,
+        skillsText: res.skillsText,
+        notes: res.notes,
+      });
+      setUserOptMsg(res.changeNote);
+    } catch (err) {
+      setUserOptErr(err instanceof Error ? err.message : '最適化に失敗しました');
+    } finally {
+      setUserOptLoading(false);
+    }
   };
 
   const handleSaveUser = (e: React.FormEvent) => {
@@ -89,12 +218,43 @@ export const GlobalTemplatesSection: React.FC = () => {
     <div className="space-y-5">
       {/* 1. Global Story Settings */}
       <section className="rounded-xl bg-slate-900/75 border border-indigo-500/30 p-3.5 space-y-2.5">
-        <div className="font-semibold text-indigo-200 flex items-center gap-1.5">
-          <Globe className="w-4 h-4 text-indigo-400" />
-          グローバル設定（すべての物語のデフォルト設定）
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-indigo-200 flex items-center gap-1.5">
+            <Globe className="w-4 h-4 text-indigo-400" />
+            グローバル設定（すべての物語のデフォルト設定）
+          </div>
+          <div className="flex items-center gap-1.5">
+            {prevGlobalNotes !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  updateSettings({ globalStoryNotes: prevGlobalNotes });
+                  setPrevGlobalNotes(null);
+                  setGlobalOptMsg(null);
+                }}
+                className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" /> 元に戻す
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleOptimizeGlobal()}
+              disabled={globalOptLoading || !settings.globalStoryNotes.trim()}
+              className="px-2.5 py-1 rounded-md bg-indigo-600/80 hover:bg-indigo-600 disabled:opacity-40 text-[11px] text-white font-medium flex items-center gap-1"
+              title="Step 1 AIで情報を削らずに読みやすい形式へ最適化"
+            >
+              {globalOptLoading ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Sparkles className="w-3 h-3" />
+              )}
+              Step 1 AIで最適化
+            </button>
+          </div>
         </div>
         <p className="text-[11px] text-slate-400 leading-relaxed">
-          ここに書いた内容（例：「ユーザーは20歳」「一人称は『俺』」「地の文は硬派に」）はすべての物語に自動適用されます。個別の物語設定と競合する項目がある場合は、<strong>個別物語側が優先</strong>されます。
+          ここに書いた内容（例：「ユーザーは20歳」「一人称は『俺』」）はすべての物語に自動適用されます。個別の物語設定と競合する場合は、<strong>個別物語側が優先</strong>されます。
         </p>
         <textarea
           rows={4}
@@ -103,6 +263,8 @@ export const GlobalTemplatesSection: React.FC = () => {
           placeholder="例：&#10;ユーザーは20歳。&#10;主人公の一人称は『俺』。&#10;世界観を問わず、現実的でシビアな描写を基本とする。"
           className="w-full rounded-lg bg-slate-950 border border-slate-700 p-2.5 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500"
         />
+        {globalOptMsg && <p className="text-[11px] text-emerald-300">✓ {globalOptMsg}</p>}
+        {globalOptErr && <p className="text-[11px] text-rose-400">{globalOptErr}</p>}
       </section>
 
       {/* 2. World Templates */}
@@ -126,16 +288,48 @@ export const GlobalTemplatesSection: React.FC = () => {
             onSubmit={handleSaveWorld}
             className="rounded-lg bg-slate-950 border border-emerald-500/40 p-3 space-y-2.5"
           >
-            <div className="flex items-center justify-between text-emerald-300 font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-emerald-300 font-medium">
               <span>世界観テンプレの編集</span>
-              <button
-                type="button"
-                onClick={() => setEditingWorld(null)}
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {prevWorldDraft && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingWorld(prevWorldDraft.tpl);
+                      setWorldLoreDraft(prevWorldDraft.lore);
+                      setPrevWorldDraft(null);
+                      setWorldOptMsg(null);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 text-[10px] text-slate-300 flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" /> 元に戻す
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleOptimizeWorld()}
+                  disabled={worldOptLoading}
+                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-[11px] text-white flex items-center gap-1"
+                >
+                  {worldOptLoading ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  Step 1 AIで最適化
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingWorld(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
+            {worldOptMsg && <p className="text-[11px] text-emerald-300">✓ {worldOptMsg}</p>}
+            {worldOptErr && <p className="text-[11px] text-rose-400">{worldOptErr}</p>}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <label className="block text-[10px] text-slate-400 mb-0.5">テンプレ名</label>
@@ -191,7 +385,7 @@ export const GlobalTemplatesSection: React.FC = () => {
             </div>
             <div>
               <label className="block text-[10px] text-slate-400 mb-0.5">
-                世界観台帳（1行に1ルール）
+                世界観台帳（1行に1ルール・雑多に書いて「Step 1 AIで最適化」可）
               </label>
               <textarea
                 rows={4}
@@ -295,16 +489,47 @@ export const GlobalTemplatesSection: React.FC = () => {
             onSubmit={handleSaveUser}
             className="rounded-lg bg-slate-950 border border-sky-500/40 p-3 space-y-2.5"
           >
-            <div className="flex items-center justify-between text-sky-300 font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sky-300 font-medium">
               <span>ユーザー設定テンプレの編集</span>
-              <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {prevUserDraft && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUser(prevUserDraft);
+                      setPrevUserDraft(null);
+                      setUserOptMsg(null);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 text-[10px] text-slate-300 flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" /> 元に戻す
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleOptimizeUser()}
+                  disabled={userOptLoading}
+                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-[11px] text-white flex items-center gap-1"
+                >
+                  {userOptLoading ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  Step 1 AIで最適化
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
+            {userOptMsg && <p className="text-[11px] text-emerald-300">✓ {userOptMsg}</p>}
+            {userOptErr && <p className="text-[11px] text-rose-400">{userOptErr}</p>}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div>
                 <label className="block text-[10px] text-slate-400 mb-0.5">テンプレ名</label>
@@ -342,7 +567,7 @@ export const GlobalTemplatesSection: React.FC = () => {
             </div>
             <div>
               <label className="block text-[10px] text-slate-400 mb-0.5">
-                技能（例: 剣術:55, 交渉術:60）
+                技能（例: 剣術:55, 交渉術:60 ※自然文で書いて最適化も可）
               </label>
               <input
                 value={editingUser.skillsText}
