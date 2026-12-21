@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Clock,
   Cloud,
   Copy,
   Download,
@@ -9,7 +10,9 @@ import {
   Lock,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sliders,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -24,6 +27,7 @@ import {
   decryptSettingsBundle,
   encryptSettingsBundle,
 } from '../../lib/crypto/settingsExport';
+import { evaluateBillingGuard } from '../../lib/api/openrouterQuota';
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -34,11 +38,19 @@ type SettingsTab = 'ai' | 'sync' | 'display';
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const {
     settings,
+    quotaInfo,
+    quotaLoading,
+    quotaError,
     updateSettings,
     updateStepConfig,
+    updateBillingGuard,
     applyPresetToStep,
+    switchBothStepsToFree,
     getAllPresets,
     importSettings,
+    refreshQuota,
+    unlockPaidUntilReset,
+    relockPaidGuard,
   } = useSettingsStore();
 
   const {
@@ -56,7 +68,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const [bundleMsg, setBundleMsg] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    void refreshQuota();
+  }, [refreshQuota]);
+
   const presets = getAllPresets();
+  const guardEval = evaluateBillingGuard(settings, quotaInfo);
 
   const downloadFile = (filename: string, content: string, mime: string) => {
     const blob = new Blob([content], { type: mime });
@@ -593,21 +610,215 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                 </div>
               </section>
 
-              {/* Cost Monitoring */}
-              {activeStory && (
-                <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-3.5 space-y-1.5">
-                  <div className="font-semibold text-slate-200">現在の物語のトークン・推定利用額</div>
-                  <div className="text-slate-300">
-                    累計トークン: {activeStory.totalUsage.totalTokens.toLocaleString()} tok（入力:{' '}
-                    {activeStory.totalUsage.promptTokens.toLocaleString()} / 出力:{' '}
-                    {activeStory.totalUsage.completionTokens.toLocaleString()}）
+              {/* Free-tier Quota, Auto-stop Guard, Paid Spend & Current Story Cost */}
+              <section className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-100">
+                    無料枠・利用額 ＆ 有料枠突入防止ガード
                   </div>
-                  <div className="text-emerald-400 font-semibold">
-                    推定コスト: 約 ¥{totalCostJpy}（\$
-                    {activeStory.totalUsage.estimatedCostUsd.toFixed(4)}）
+                  <button
+                    type="button"
+                    onClick={() => void refreshQuota()}
+                    disabled={quotaLoading || !settings.openRouterApiKey.trim()}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-[11px] text-slate-200 flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${quotaLoading ? 'animate-spin' : ''}`} />
+                    最新取得
+                  </button>
+                </div>
+
+                {/* 1. Free-tier usage % & progress bar */}
+                <div className="rounded-lg bg-slate-950/80 border border-slate-800 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300 font-medium">本日の無料枠（:free）使用率</span>
+                    <span
+                      className={`font-bold ${
+                        guardEval.freePercent >= 90
+                          ? 'text-rose-400'
+                          : guardEval.freePercent >= 70
+                            ? 'text-amber-300'
+                            : 'text-emerald-400'
+                      }`}
+                    >
+                      {guardEval.freePercent}%（{guardEval.freeUsed} / {guardEval.freeLimit} 回）
+                    </span>
                   </div>
-                </section>
-              )}
+                  <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        guardEval.freePercent >= 90
+                          ? 'bg-rose-500'
+                          : guardEval.freePercent >= 70
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, guardEval.freePercent)}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
+                    <span>
+                      残り {guardEval.freeRemaining} リクエスト（約{' '}
+                      {Math.floor(guardEval.freeRemaining / 2)} ターン分）
+                    </span>
+                    <span className="flex items-center gap-1 text-indigo-300">
+                      <Clock className="w-3 h-3" />
+                      リセット: {guardEval.resetInfo.jstLabel}（{guardEval.resetInfo.remainingText}）
+                    </span>
+                  </div>
+                  {guardEval.source === 'local' && (
+                    <div className="text-[10px] text-slate-500">
+                      ※APIから日次無料回数が未返却のためローカル計測を表示中（日次上限目安: {guardEval.freeLimit}回）
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. Paid-tier stop guard switch (auto-reactivates on reset) */}
+                <div className="rounded-lg bg-slate-950/80 border border-slate-800 p-3 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="font-semibold text-slate-200 flex items-center gap-1.5">
+                        {guardEval.guardEnabled ? (
+                          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <ShieldAlert className="w-4 h-4 text-slate-500" />
+                        )}
+                        有料枠突入寸前でチャットを自動停止する
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        ONのとき、無料枠残り2回以下または有料モデル選択時に送信をブロックします。一時解除しても、毎日 09:00 JST（無料枠リセット時）に自動で再有効化されます。
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.billingGuard.stopBeforePaidEnabled}
+                      onChange={(e) =>
+                        updateBillingGuard({
+                          stopBeforePaidEnabled: e.target.checked,
+                          paidOverrideUtcDate: e.target.checked
+                            ? settings.billingGuard.paidOverrideUtcDate
+                            : null,
+                        })
+                      }
+                      className="w-5 h-5 accent-emerald-500 shrink-0 cursor-pointer mt-0.5"
+                    />
+                  </div>
+
+                  {/* Current guard status & quick toggle buttons */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                    {!guardEval.guardEnabled ? (
+                      <span className="text-slate-400">状態: ガードOFF（有料枠での利用を常時許可）</span>
+                    ) : guardEval.isTemporarilyUnlocked ? (
+                      <>
+                        <span className="text-amber-300 font-medium">
+                          状態: 一時解除中（有料枠で続行可能／次回 09:00 JST に自動再有効化）
+                        </span>
+                        <button
+                          type="button"
+                          onClick={relockPaidGuard}
+                          className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-medium"
+                        >
+                          今すぐガードを再有効化
+                        </button>
+                      </>
+                    ) : guardEval.isChatBlocked ? (
+                      <>
+                        <span className="text-rose-300 font-medium">
+                          状態: 停止中（有料枠突入をブロック中）
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={unlockPaidUntilReset}
+                            className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium flex items-center gap-1"
+                          >
+                            <Unlock className="w-3 h-3" />
+                            一時解除して有料枠で続ける
+                          </button>
+                          {guardEval.isUsingPaidModel && (
+                            <button
+                              type="button"
+                              onClick={switchBothStepsToFree}
+                              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-indigo-200 border border-slate-700"
+                            >
+                              無料(:free)へ切替
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-emerald-400 font-medium">
+                        状態: 有効（無料枠内で安全に動作中）
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. OpenRouter Live Paid Spend (USD & JPY) */}
+                <div className="rounded-lg bg-slate-950/80 border border-slate-800 p-3 space-y-2">
+                  <div className="font-medium text-slate-200">
+                    有料枠の実利用額（OpenRouter APIキー集計）
+                  </div>
+                  {quotaInfo ? (
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-md bg-slate-900/90 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">本日 (UTC)</div>
+                        <div className="text-sm font-bold text-emerald-400 mt-0.5">
+                          ¥{(quotaInfo.usageDailyUsd * 155).toFixed(1)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          ${quotaInfo.usageDailyUsd.toFixed(4)}
+                        </div>
+                      </div>
+                      <div className="rounded-md bg-slate-900/90 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">今月</div>
+                        <div className="text-sm font-bold text-sky-400 mt-0.5">
+                          ¥{(quotaInfo.usageMonthlyUsd * 155).toFixed(1)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          ${quotaInfo.usageMonthlyUsd.toFixed(4)}
+                        </div>
+                      </div>
+                      <div className="rounded-md bg-slate-900/90 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">累計</div>
+                        <div className="text-sm font-bold text-slate-200 mt-0.5">
+                          ¥{(quotaInfo.usageTotalUsd * 155).toFixed(1)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          ${quotaInfo.usageTotalUsd.toFixed(4)}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      {settings.openRouterApiKey.trim()
+                        ? quotaError || '「最新取得」を押すとOpenRouterの実利用額を表示します。'
+                        : 'OpenRouter APIキーを設定すると実利用額を自動表示します。'}
+                    </p>
+                  )}
+                  {quotaInfo && quotaInfo.keyLimitUsd !== null && (
+                    <div className="text-[11px] text-slate-400">
+                      APIキー上限残高: ${quotaInfo.keyLimitRemainingUsd?.toFixed(4) ?? '0.0000'} / $
+                      {quotaInfo.keyLimitUsd.toFixed(2)}
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Current Story Token & Estimated Cost */}
+                {activeStory && (
+                  <div className="pt-2 border-t border-slate-800/80 space-y-1">
+                    <div className="font-medium text-slate-300">現在の物語のトークン・推定利用額</div>
+                    <div className="text-slate-400">
+                      累計トークン: {activeStory.totalUsage.totalTokens.toLocaleString()} tok（入力:{' '}
+                      {activeStory.totalUsage.promptTokens.toLocaleString()} / 出力:{' '}
+                      {activeStory.totalUsage.completionTokens.toLocaleString()}）
+                    </div>
+                    <div className="text-emerald-400 font-semibold">
+                      この物語の推定コスト: 約 ¥{totalCostJpy}（$
+                      {activeStory.totalUsage.estimatedCostUsd.toFixed(4)}）
+                    </div>
+                  </div>
+                )}
+              </section>
             </>
           )}
         </div>

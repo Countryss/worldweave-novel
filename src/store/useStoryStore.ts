@@ -21,6 +21,7 @@ import {
   type TurnPhase,
 } from '../lib/engine/turnEngine';
 import { RefusalError } from '../lib/api/openrouter';
+import { evaluateBillingGuard, isFreeModelId } from '../lib/api/openrouterQuota';
 import { useSettingsStore } from './useSettingsStore';
 import type { StepConfig } from '../types/openrouter';
 import type { Story, StorySummary, WorldState } from '../types/story';
@@ -140,7 +141,17 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     const story = get().activeStory;
     if (!story) return;
 
-    const { settings } = useSettingsStore.getState();
+    const settingsStore = useSettingsStore.getState();
+    const { settings, quotaInfo } = settingsStore;
+    const guardEval = evaluateBillingGuard(settings, quotaInfo);
+    if (guardEval.isChatBlocked) {
+      set({
+        lastError: guardEval.blockReason ?? '有料枠突入防止ガードによりチャットが一時停止されています。',
+        refusalDetected: false,
+      });
+      return;
+    }
+
     const controller = new AbortController();
     set({
       phase: 'retrieving',
@@ -163,6 +174,18 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
         },
         overrideStep2
       );
+
+      // Record local free-tier request count and refresh live OpenRouter quota
+      let freeUsedThisTurn = 0;
+      if (isFreeModelId(settings.step1.model)) freeUsedThisTurn += 1;
+      const step2Model = overrideStep2?.model ?? settings.step2.model;
+      if (result.assistantMessage.role === 'assistant' && isFreeModelId(step2Model)) {
+        freeUsedThisTurn += 1;
+      }
+      if (freeUsedThisTurn > 0) {
+        settingsStore.recordFreeRequestsUsed(freeUsedThisTurn);
+      }
+      void settingsStore.refreshQuota();
 
       const nextMessages = [...story.messages];
       if (result.userMessage) nextMessages.push(result.userMessage);
@@ -239,7 +262,17 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     }
 
     // Fast Step 2-only reroll (keeps Step 1 state & WriterBrief)
-    const { settings } = useSettingsStore.getState();
+    const settingsStore = useSettingsStore.getState();
+    const { settings, quotaInfo } = settingsStore;
+    const guardEval = evaluateBillingGuard(settings, quotaInfo);
+    if (guardEval.isChatBlocked) {
+      set({
+        lastError: guardEval.blockReason ?? '有料枠突入防止ガードにより再生成が一時停止されています。',
+        refusalDetected: false,
+      });
+      return;
+    }
+
     const controller = new AbortController();
     set({
       phase: 'writing',
@@ -268,6 +301,12 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
         },
         overrideStep2
       );
+
+      const step2Model = overrideStep2?.model ?? settings.step2.model;
+      if (isFreeModelId(step2Model)) {
+        settingsStore.recordFreeRequestsUsed(1);
+      }
+      void settingsStore.refreshQuota();
 
       const nextMessages = [...story.messages];
       nextMessages[lastIdx] = {

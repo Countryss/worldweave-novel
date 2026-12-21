@@ -210,3 +210,66 @@ describe('contextRetriever (Layer 0)', () => {
     expect(ctx.relevantCharacters[0].name).toBe('山田');
   });
 });
+
+describe('openrouterQuota & billingGuard', () => {
+  it('blocks right before free limit, allows temporary unlock, and auto-reactivates after UTC reset (09:00 JST)', async () => {
+    const { evaluateBillingGuard } = await import('../api/openrouterQuota');
+    const { DEFAULT_SETTINGS } = await import('../../types/openrouter');
+
+    const day1 = new Date('2026-12-21T08:00:00Z');
+    const day2AfterReset = new Date('2026-12-22T00:05:00Z'); // 09:05 JST next day
+
+    const freeSettings = {
+      ...DEFAULT_SETTINGS,
+      step1: { ...DEFAULT_SETTINGS.step1, model: 'google/gemma-4-31b-it:free' },
+      step2: { ...DEFAULT_SETTINGS.step2, model: 'google/gemma-4-31b-it:free' },
+      billingGuard: {
+        ...DEFAULT_SETTINGS.billingGuard,
+        stopBeforePaidEnabled: true,
+        paidOverrideUtcDate: null,
+      },
+    };
+
+    const nearLimitQuota = {
+      freeUsed: 48,
+      freeLimit: 50,
+      freeRemaining: 2,
+      usageDailyUsd: 0,
+      usageWeeklyUsd: 0,
+      usageMonthlyUsd: 0,
+      usageTotalUsd: 0,
+      keyLimitUsd: null,
+      keyLimitRemainingUsd: null,
+      keyLimitReset: null,
+      isFreeTier: true,
+      fetchedAt: Date.now(),
+    };
+
+    // 1. At 96% (2 remaining), guard blocks chat right before paid tier
+    const blockedEval = evaluateBillingGuard(freeSettings, nearLimitQuota, day1);
+    expect(blockedEval.freePercent).toBe(96);
+    expect(blockedEval.isChatBlocked).toBe(true);
+
+    // 2. When user temporarily unlocks on day1, chat is allowed on day1
+    const unlockedSettings = {
+      ...freeSettings,
+      billingGuard: {
+        ...freeSettings.billingGuard,
+        paidOverrideUtcDate: '2026-12-21',
+      },
+    };
+    const unlockedEval = evaluateBillingGuard(unlockedSettings, nearLimitQuota, day1);
+    expect(unlockedEval.isTemporarilyUnlocked).toBe(true);
+    expect(unlockedEval.isChatBlocked).toBe(false);
+
+    // 3. After UTC 00:00 (09:00 JST) reset on day2, temporary unlock auto-expires & guard re-activates
+    const paidModelSettings = {
+      ...unlockedSettings,
+      step2: { ...unlockedSettings.step2, model: 'google/gemma-4-31b-it' },
+    };
+    const afterResetEval = evaluateBillingGuard(paidModelSettings, { ...nearLimitQuota, freeUsed: 0, freeRemaining: 50 }, day2AfterReset);
+    expect(afterResetEval.isTemporarilyUnlocked).toBe(false);
+    expect(afterResetEval.isChatBlocked).toBe(true);
+  });
+});
+

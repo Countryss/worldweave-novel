@@ -1,15 +1,20 @@
 import React, { useRef, useState } from 'react';
-import { FastForward, Send, Square } from 'lucide-react';
+import { FastForward, ShieldAlert, Send, Square, Unlock } from 'lucide-react';
 import { useStoryStore } from '../../store/useStoryStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { evaluateBillingGuard } from '../../lib/api/openrouterQuota';
 
 export const SmartInputBar: React.FC = () => {
   const { activeStory, phase, sendInput, stopGeneration } = useStoryStore();
+  const { settings, quotaInfo, unlockPaidUntilReset, switchBothStepsToFree } = useSettingsStore();
   const [text, setText] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   if (!activeStory) return null;
 
   const isBusy = phase !== 'idle';
+  const guardEval = evaluateBillingGuard(settings, quotaInfo);
+  const isBlocked = guardEval.isChatBlocked;
 
   /**
    * Wraps currently selected text with prefix/suffix, or inserts pair and places caret inside.
@@ -52,7 +57,7 @@ export const SmartInputBar: React.FC = () => {
   };
 
   const handleSend = async (forceContinue = false) => {
-    if (isBusy) return;
+    if (isBusy || isBlocked) return;
     const payload = forceContinue ? '' : text;
     if (!forceContinue) setText('');
     await sendInput(payload);
@@ -83,13 +88,42 @@ export const SmartInputBar: React.FC = () => {
       style={{ paddingBottom: 'calc(0.65rem + var(--safe-bottom))' }}
     >
       <div className="max-w-3xl mx-auto space-y-2">
+        {/* Paid-tier guard banner when chat is locked before paid usage */}
+        {isBlocked && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-950/35 px-3.5 py-2.5 space-y-2">
+            <div className="flex items-start gap-2 text-xs text-amber-200 leading-relaxed">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>{guardEval.blockReason}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={unlockPaidUntilReset}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                ガードを一時解除して有料枠で続ける（09:00 JSTに自動復帰）
+              </button>
+              {guardEval.isUsingPaidModel && !guardEval.isNearOrAtFreeLimit && (
+                <button
+                  type="button"
+                  onClick={switchBothStepsToFree}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-200 border border-slate-700 text-[11px] font-medium transition-colors"
+                >
+                  無料モデル (:free) へ切り替える
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* One-tap notation & character quick-insert bar */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
           <button
             type="button"
             onClick={() => insertNotation('「', '」')}
-            disabled={isBusy}
-            className="shrink-0 px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-indigo-600/30 border border-slate-700/80 text-xs font-medium text-indigo-200 transition-colors"
+            disabled={isBusy || isBlocked}
+            className="shrink-0 px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-indigo-600/30 border border-slate-700/80 text-xs font-medium text-indigo-200 transition-colors disabled:opacity-40"
             title="セリフを挿入"
           >
             「」 セリフ
@@ -97,8 +131,8 @@ export const SmartInputBar: React.FC = () => {
           <button
             type="button"
             onClick={() => insertNotation('*', '*')}
-            disabled={isBusy}
-            className="shrink-0 px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-xs font-medium text-slate-200 transition-colors"
+            disabled={isBusy || isBlocked}
+            className="shrink-0 px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-xs font-medium text-slate-200 transition-colors disabled:opacity-40"
             title="行動・出来事描写を挿入"
           >
             ** 行動
@@ -106,8 +140,8 @@ export const SmartInputBar: React.FC = () => {
           <button
             type="button"
             onClick={() => insertNotation('#', '#')}
-            disabled={isBusy}
-            className="shrink-0 px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-amber-600/25 border border-slate-700/80 text-xs font-medium text-amber-200 transition-colors"
+            disabled={isBusy || isBlocked}
+            className="shrink-0 px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-amber-600/25 border border-slate-700/80 text-xs font-medium text-amber-200 transition-colors disabled:opacity-40"
             title="GMへのメタ指示を挿入"
           >
             ## メタ指示
@@ -122,8 +156,8 @@ export const SmartInputBar: React.FC = () => {
               key={name}
               type="button"
               onClick={() => insertCharacterName(name)}
-              disabled={isBusy}
-              className="shrink-0 px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-400 hover:text-slate-200 transition-colors"
+              disabled={isBusy || isBlocked}
+              className="shrink-0 px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-400 hover:text-slate-200 transition-colors disabled:opacity-40"
             >
               {name}
             </button>
@@ -137,10 +171,14 @@ export const SmartInputBar: React.FC = () => {
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={isBusy}
+            disabled={isBusy || isBlocked}
             rows={2}
-            placeholder="「セリフ」や *行動*、#GMへの修正指示# を入力... (Ctrl+Enterで送信)"
-            className="flex-1 resize-none rounded-xl bg-slate-950/90 border border-slate-700/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 max-h-40 leading-relaxed"
+            placeholder={
+              isBlocked
+                ? '有料枠突入防止ガードが作動中です（上のボタンで解除または無料モデルへ切替できます）'
+                : '「セリフ」や *行動*、#GMへの修正指示# を入力... (Ctrl+Enterで送信)'
+            }
+            className="flex-1 resize-none rounded-xl bg-slate-950/90 border border-slate-700/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 max-h-40 leading-relaxed disabled:opacity-50"
           />
 
           {isBusy ? (
@@ -156,8 +194,9 @@ export const SmartInputBar: React.FC = () => {
           ) : text.trim().length > 0 ? (
             <button
               type="button"
+              disabled={isBlocked}
               onClick={() => void handleSend(false)}
-              className="shrink-0 h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 transition-colors"
+              className="shrink-0 h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600 text-white text-xs font-medium flex items-center gap-1.5 transition-colors"
               title="送信"
             >
               <Send className="w-4 h-4" />
@@ -166,8 +205,9 @@ export const SmartInputBar: React.FC = () => {
           ) : (
             <button
               type="button"
+              disabled={isBlocked}
               onClick={() => void handleSend(true)}
-              className="shrink-0 h-11 px-3.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors"
+              className="shrink-0 h-11 px-3.5 rounded-xl bg-slate-800 hover:bg-indigo-600 disabled:opacity-40 text-slate-200 hover:text-white border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors"
               title="空送信でAIに続きを書かせる"
             >
               <FastForward className="w-4 h-4" />

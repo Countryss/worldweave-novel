@@ -29,7 +29,7 @@ export const App: React.FC = () => {
     initialize,
     triggerGistSync,
   } = useStoryStore();
-  const { settings, toggleGodMode } = useSettingsStore();
+  const { settings, toggleGodMode, refreshQuota } = useSettingsStore();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
@@ -40,7 +40,16 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void initialize();
-  }, [initialize]);
+    void refreshQuota();
+  }, [initialize, refreshQuota]);
+
+  useEffect(() => {
+    const handleFocus = () => {
+      void refreshQuota();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [refreshQuota]);
 
   // Auto-retry Gist sync when browser comes back online
   useEffect(() => {

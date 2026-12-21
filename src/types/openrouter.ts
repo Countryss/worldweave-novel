@@ -26,6 +26,18 @@ export interface StepConfig {
   maxTokens: number;
 }
 
+export interface BillingGuardSettings {
+  /** Stop chat right before entering paid usage (auto-reactivates at UTC 00:00 / JST 09:00 reset) */
+  stopBeforePaidEnabled: boolean;
+  /** UTC date key (YYYY-MM-DD) when user temporarily unlocked paid usage; expires automatically next UTC day */
+  paidOverrideUtcDate: string | null;
+  /** Local fallback counter for free-tier requests on the current UTC date */
+  localFreeCountUtcDate: string;
+  localFreeCountUsed: number;
+  /** Fallback daily limit when API does not report free_model_daily_requests (50 or 1000) */
+  manualFreeDailyLimit: number;
+}
+
 export interface AppSettings {
   openRouterApiKey: string;
   /** Separate config for Step 1 (Logic GM) and Step 2 (Novel Writer) */
@@ -54,6 +66,8 @@ export interface AppSettings {
   autoSyncGist: boolean;
   /** Monthly budget alert target in JPY */
   monthlyBudgetJpy: number;
+  /** Free-tier quota guard & paid usage monitor settings */
+  billingGuard: BillingGuardSettings;
   /** Custom presets added by user */
   customPresets: ModelPreset[];
 }
@@ -175,5 +189,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gistId: '',
   autoSyncGist: true,
   monthlyBudgetJpy: 1000,
+  billingGuard: {
+    stopBeforePaidEnabled: true,
+    paidOverrideUtcDate: null,
+    localFreeCountUtcDate: '',
+    localFreeCountUsed: 0,
+    manualFreeDailyLimit: 50,
+  },
   customPresets: [],
 };

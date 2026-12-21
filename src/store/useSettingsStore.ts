@@ -3,10 +3,17 @@ import {
   BUILTIN_PRESETS,
   DEFAULT_SETTINGS,
   type AppSettings,
+  type BillingGuardSettings,
   type ModelPreset,
   type StepConfig,
 } from '../types/openrouter';
+import {
+  fetchOpenRouterKeyQuota,
+  getUtcDateKey,
+  type OpenRouterKeyQuota,
+} from '../lib/api/openrouterQuota';
 
+// IMPORTANT: Never rename this key — preserves all existing user API keys & settings across updates.
 const STORAGE_KEY = 'worldweave_settings_v1';
 
 function loadInitialSettings(): AppSettings {
@@ -14,6 +21,23 @@ function loadInitialSettings(): AppSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const mergedBillingGuard: BillingGuardSettings = {
+      ...DEFAULT_SETTINGS.billingGuard,
+      ...(parsed.billingGuard ?? {}),
+    };
+    // Auto-clear expired temporary override when UTC day (09:00 JST reset) has rolled over
+    const todayUtc = getUtcDateKey();
+    if (
+      mergedBillingGuard.paidOverrideUtcDate &&
+      mergedBillingGuard.paidOverrideUtcDate !== todayUtc
+    ) {
+      mergedBillingGuard.paidOverrideUtcDate = null;
+    }
+    if (mergedBillingGuard.localFreeCountUtcDate !== todayUtc) {
+      mergedBillingGuard.localFreeCountUtcDate = todayUtc;
+      mergedBillingGuard.localFreeCountUsed = 0;
+    }
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
@@ -33,6 +57,7 @@ function loadInitialSettings(): AppSettings {
           ...(parsed.step2?.provider ?? {}),
         },
       },
+      billingGuard: mergedBillingGuard,
       customPresets: Array.isArray(parsed.customPresets) ? parsed.customPresets : [],
     };
   } catch {
@@ -50,18 +75,32 @@ function persistSettings(settings: AppSettings): void {
 
 interface SettingsState {
   settings: AppSettings;
+  quotaInfo: OpenRouterKeyQuota | null;
+  quotaLoading: boolean;
+  quotaError: string | null;
+
   updateSettings: (patch: Partial<AppSettings>) => void;
   updateStepConfig: (step: 'step1' | 'step2', patch: Partial<StepConfig>) => void;
+  updateBillingGuard: (patch: Partial<BillingGuardSettings>) => void;
   applyPresetToStep: (step: 'step1' | 'step2', presetId: string) => void;
+  switchBothStepsToFree: () => void;
   toggleGodMode: () => void;
   addCustomPreset: (preset: ModelPreset) => void;
   removeCustomPreset: (presetId: string) => void;
   getAllPresets: () => ModelPreset[];
   importSettings: (patch: Partial<AppSettings>) => void;
+
+  refreshQuota: () => Promise<void>;
+  unlockPaidUntilReset: () => void;
+  relockPaidGuard: () => void;
+  recordFreeRequestsUsed: (count: number) => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: loadInitialSettings(),
+  quotaInfo: null,
+  quotaLoading: false,
+  quotaError: null,
 
   updateSettings: (patch) =>
     set((state) => {
@@ -86,6 +125,19 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       return { settings: next };
     }),
 
+  updateBillingGuard: (patch) =>
+    set((state) => {
+      const next: AppSettings = {
+        ...state.settings,
+        billingGuard: {
+          ...state.settings.billingGuard,
+          ...patch,
+        },
+      };
+      persistSettings(next);
+      return { settings: next };
+    }),
+
   applyPresetToStep: (step, presetId) => {
     const preset = get()
       .getAllPresets()
@@ -98,6 +150,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       temperature: step === 'step1' ? Math.min(preset.temperature, 0.55) : preset.temperature,
       maxTokens: preset.maxTokens,
     });
+  },
+
+  switchBothStepsToFree: () => {
+    get().applyPresetToStep('step1', 'gemma4-31b-free');
+    get().applyPresetToStep('step2', 'gemma4-31b-free');
   },
 
   toggleGodMode: () =>
@@ -139,8 +196,64 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         ...patch,
         step1: { ...state.settings.step1, ...(patch.step1 ?? {}) },
         step2: { ...state.settings.step2, ...(patch.step2 ?? {}) },
+        billingGuard: {
+          ...state.settings.billingGuard,
+          ...(patch.billingGuard ?? {}),
+        },
       };
       persistSettings(next);
       return { settings: next };
     }),
+
+  refreshQuota: async () => {
+    const { settings } = get();
+    const todayUtc = getUtcDateKey();
+
+    // Auto-reactivate guard if UTC day has rolled over since temporary unlock
+    if (
+      settings.billingGuard.paidOverrideUtcDate &&
+      settings.billingGuard.paidOverrideUtcDate !== todayUtc
+    ) {
+      get().updateBillingGuard({ paidOverrideUtcDate: null });
+    }
+    if (settings.billingGuard.localFreeCountUtcDate !== todayUtc) {
+      get().updateBillingGuard({ localFreeCountUtcDate: todayUtc, localFreeCountUsed: 0 });
+    }
+
+    if (!settings.openRouterApiKey.trim()) {
+      set({ quotaInfo: null, quotaError: null, quotaLoading: false });
+      return;
+    }
+
+    set({ quotaLoading: true, quotaError: null });
+    try {
+      const info = await fetchOpenRouterKeyQuota(settings.openRouterApiKey);
+      set({ quotaInfo: info, quotaLoading: false, quotaError: null });
+    } catch (err) {
+      set({
+        quotaLoading: false,
+        quotaError: err instanceof Error ? err.message : '残高情報の取得に失敗しました',
+      });
+    }
+  },
+
+  unlockPaidUntilReset: () => {
+    const todayUtc = getUtcDateKey();
+    get().updateBillingGuard({ paidOverrideUtcDate: todayUtc });
+  },
+
+  relockPaidGuard: () => {
+    get().updateBillingGuard({ paidOverrideUtcDate: null, stopBeforePaidEnabled: true });
+  },
+
+  recordFreeRequestsUsed: (count) => {
+    if (count <= 0) return;
+    const todayUtc = getUtcDateKey();
+    const current = get().settings.billingGuard;
+    const base = current.localFreeCountUtcDate === todayUtc ? current.localFreeCountUsed : 0;
+    get().updateBillingGuard({
+      localFreeCountUtcDate: todayUtc,
+      localFreeCountUsed: base + count,
+    });
+  },
 }));
