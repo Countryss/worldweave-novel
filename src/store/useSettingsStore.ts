@@ -131,6 +131,13 @@ interface SettingsState {
   recordFreeRequestsUsed: (count: number) => void;
 }
 
+function sanitizeSecretKey(raw: string): string {
+  return raw
+    .replace(/^Bearer\s+/i, '')
+    .replace(/[\r\n\t\u200B-\u200D\uFEFF\s]+/g, '')
+    .trim();
+}
+
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: loadInitialSettings(),
   quotaInfo: null,
@@ -138,13 +145,20 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   quotaError: null,
 
   updateSettings: (patch) => {
+    const sanitizedPatch: Partial<AppSettings> = { ...patch };
+    if (sanitizedPatch.openRouterApiKey !== undefined) {
+      sanitizedPatch.openRouterApiKey = sanitizeSecretKey(sanitizedPatch.openRouterApiKey);
+    }
+    if (sanitizedPatch.gistToken !== undefined) {
+      sanitizedPatch.gistToken = sanitizeSecretKey(sanitizedPatch.gistToken);
+    }
     const globalNotesChanged =
-      patch.globalStoryNotes !== undefined &&
-      patch.globalStoryNotes !== get().settings.globalStoryNotes;
+      sanitizedPatch.globalStoryNotes !== undefined &&
+      sanitizedPatch.globalStoryNotes !== get().settings.globalStoryNotes;
     set((state) => {
       const next: AppSettings = {
         ...state.settings,
-        ...patch,
+        ...sanitizedPatch,
         ...(globalNotesChanged ? { globalNotesUpdatedAt: Date.now() } : {}),
       };
       persistSettings(next);

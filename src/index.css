@@ -43,3 +43,8 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.4);
 }
+
+/* Mask secrets without type="password" so browser password managers never overwrite API keys */
+.mask-secret {
+  -webkit-text-security: disc;
+}

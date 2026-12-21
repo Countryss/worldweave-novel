@@ -1,17 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   Clock,
   Cloud,
   Copy,
   Download,
   Eye,
+  EyeOff,
   Key,
+  Loader2,
   Lock,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Trash2,
   Unlock,
   Upload,
   X,
@@ -27,7 +31,7 @@ import {
   decryptSettingsBundle,
   encryptSettingsBundle,
 } from '../../lib/crypto/settingsExport';
-import { evaluateBillingGuard } from '../../lib/api/openrouterQuota';
+import { evaluateBillingGuard, fetchOpenRouterKeyQuota } from '../../lib/api/openrouterQuota';
 import { GlobalTemplatesSection } from './GlobalTemplatesSection';
 
 interface SettingsModalProps {
@@ -35,6 +39,20 @@ interface SettingsModalProps {
 }
 
 type SettingsTab = 'ai' | 'global' | 'sync' | 'display';
+
+function formatKeyPreview(key: string): string {
+  const trimmed = key.trim();
+  if (!trimmed) return '未設定';
+  if (trimmed.length <= 14) return `${trimmed.slice(0, 4)}...（${trimmed.length}文字）`;
+  return `${trimmed.slice(0, 10)}...${trimmed.slice(-4)}（${trimmed.length}文字）`;
+}
+
+function splitCsvList(text: string): string[] {
+  return text
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const {
@@ -69,9 +87,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
   const [bundleMsg, setBundleMsg] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
 
+  // Autofill-proof local drafts for sensitive keys & comma-separated provider lists
+  const [orKeyDraft, setOrKeyDraft] = useState(settings.openRouterApiKey);
+  const [showOrKey, setShowOrKey] = useState(false);
+  const [orKeyTestStatus, setOrKeyTestStatus] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
+  const [orKeyTestMsg, setOrKeyTestMsg] = useState<string | null>(null);
+
+  const [gistTokenDraft, setGistTokenDraft] = useState(settings.gistToken);
+  const [showGistToken, setShowGistToken] = useState(false);
+
+  const [providerDrafts, setProviderDrafts] = useState({
+    step1Order: settings.step1.provider.order.join(', '),
+    step1Ignore: settings.step1.provider.ignore.join(', '),
+    step2Order: settings.step2.provider.order.join(', '),
+    step2Ignore: settings.step2.provider.ignore.join(', '),
+  });
+
+  // Keep provider drafts synced if user switches preset
+  useEffect(() => {
+    setProviderDrafts({
+      step1Order: settings.step1.provider.order.join(', '),
+      step1Ignore: settings.step1.provider.ignore.join(', '),
+      step2Order: settings.step2.provider.order.join(', '),
+      step2Ignore: settings.step2.provider.ignore.join(', '),
+    });
+  }, [settings.step1.presetId, settings.step2.presetId]);
+
+  // Keep key drafts synced when settings are decrypted/imported
+  useEffect(() => {
+    setOrKeyDraft(settings.openRouterApiKey);
+  }, [settings.openRouterApiKey]);
+
+  useEffect(() => {
+    setGistTokenDraft(settings.gistToken);
+  }, [settings.gistToken]);
+
   useEffect(() => {
     void refreshQuota();
   }, [refreshQuota]);
+
+  const commitAllDrafts = () => {
+    updateSettings({
+      openRouterApiKey: orKeyDraft,
+      gistToken: gistTokenDraft,
+    });
+    updateStepConfig('step1', {
+      provider: {
+        ...settings.step1.provider,
+        order: splitCsvList(providerDrafts.step1Order),
+        ignore: splitCsvList(providerDrafts.step1Ignore),
+      },
+    });
+    updateStepConfig('step2', {
+      provider: {
+        ...settings.step2.provider,
+        order: splitCsvList(providerDrafts.step2Order),
+        ignore: splitCsvList(providerDrafts.step2Ignore),
+      },
+    });
+  };
+
+  const handleSaveAndTestOrKey = async () => {
+    updateSettings({ openRouterApiKey: orKeyDraft });
+    const savedKey = useSettingsStore.getState().settings.openRouterApiKey;
+    setOrKeyDraft(savedKey);
+
+    if (!savedKey) {
+      setOrKeyTestStatus('idle');
+      setOrKeyTestMsg('OpenRouter APIキーをクリアしました。');
+      return;
+    }
+
+    setOrKeyTestStatus('testing');
+    setOrKeyTestMsg(null);
+    try {
+      await fetchOpenRouterKeyQuota(savedKey);
+      await refreshQuota();
+      setOrKeyTestStatus('ok');
+      setOrKeyTestMsg(`保存＆接続確認OK（${formatKeyPreview(savedKey)}）`);
+    } catch (err) {
+      setOrKeyTestStatus('error');
+      setOrKeyTestMsg(
+        `保存しましたが接続テストに失敗しました: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  };
 
   const presets = getAllPresets();
   const guardEval = evaluateBillingGuard(settings, quotaInfo);
@@ -134,7 +236,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
             <Sliders className="w-4 h-4 text-indigo-400" />
             設定・同期・モデル構成
           </h2>
-          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button
+            onClick={() => {
+              commitAllDrafts();
+              onClose();
+            }}
+            className="p-1 text-slate-400 hover:text-white"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -169,18 +277,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
           {tab === 'ai' && (
             <>
               {/* OpenRouter API Key */}
-              <section className="space-y-2">
-                <label className="font-semibold text-slate-200 flex items-center gap-1.5">
-                  <Key className="w-3.5 h-3.5 text-indigo-400" />
-                  OpenRouter APIキー（ブラウザ内 localStorage のみに保存）
-                </label>
-                <input
-                  type="password"
-                  value={settings.openRouterApiKey}
-                  onChange={(e) => updateSettings({ openRouterApiKey: e.target.value })}
-                  placeholder="sk-or-v1-..."
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100 font-mono"
-                />
+              <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Key className="w-3.5 h-3.5 text-indigo-400" />
+                    OpenRouter APIキー（ブラウザ内 localStorage のみに保存）
+                  </label>
+                  <span className="text-[10px] text-slate-400 font-mono">
+                    保存中: {formatKeyPreview(settings.openRouterApiKey)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    name="ww_or_api_key_field"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    value={orKeyDraft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setOrKeyDraft(val);
+                      updateSettings({ openRouterApiKey: val });
+                    }}
+                    placeholder="sk-or-v1-..."
+                    className={`flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-indigo-500 ${
+                      showOrKey ? '' : 'mask-secret'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOrKey((v) => !v)}
+                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 shrink-0"
+                    title={showOrKey ? 'キーを隠す' : 'キーを表示して確認'}
+                  >
+                    {showOrKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                  {orKeyDraft && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrKeyDraft('');
+                        updateSettings({ openRouterApiKey: '' });
+                        setOrKeyTestStatus('idle');
+                        setOrKeyTestMsg('OpenRouter APIキーをクリアしました。');
+                      }}
+                      className="p-2 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-200 border border-slate-700 shrink-0"
+                      title="キーをクリア"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveAndTestOrKey()}
+                    disabled={orKeyTestStatus === 'testing'}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-medium flex items-center gap-1.5"
+                  >
+                    {orKeyTestStatus === 'testing' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    保存＆接続テスト
+                  </button>
+                  {orKeyTestMsg && (
+                    <span
+                      className={`text-[11px] ${
+                        orKeyTestStatus === 'ok'
+                          ? 'text-emerald-400'
+                          : orKeyTestStatus === 'error'
+                            ? 'text-rose-400'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {orKeyTestMsg}
+                    </span>
+                  )}
+                </div>
+
                 <div className="rounded-lg bg-amber-950/30 border border-amber-500/30 p-2.5 text-[11px] text-amber-200/90 flex items-start gap-2">
                   <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <span>
@@ -192,6 +374,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
               {/* Step 1 & Step 2 Separate Model Config */}
               {(['step1', 'step2'] as const).map((stepKey) => {
                 const cfg = settings[stepKey];
+                const orderKey = stepKey === 'step1' ? 'step1Order' : 'step2Order';
+                const ignoreKey = stepKey === 'step1' ? 'step1Ignore' : 'step2Ignore';
                 const title =
                   stepKey === 'step1'
                     ? 'Step 1：世界シミュレーター（論理・JSON判定）'
@@ -234,15 +418,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                           優先プロバイダー (provider.order / カンマ区切り)
                         </label>
                         <input
-                          value={cfg.provider.order.join(', ')}
-                          onChange={(e) =>
+                          value={providerDrafts[orderKey]}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setProviderDrafts((prev) => ({ ...prev, [orderKey]: val }));
+                          }}
+                          onBlur={() =>
                             updateStepConfig(stepKey, {
                               provider: {
                                 ...cfg.provider,
-                                order: e.target.value
-                                  .split(',')
-                                  .map((s) => s.trim())
-                                  .filter(Boolean),
+                                order: splitCsvList(providerDrafts[orderKey]),
                               },
                             })
                           }
@@ -255,15 +440,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                           除外プロバイダー (provider.ignore)
                         </label>
                         <input
-                          value={cfg.provider.ignore.join(', ')}
-                          onChange={(e) =>
+                          value={providerDrafts[ignoreKey]}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setProviderDrafts((prev) => ({ ...prev, [ignoreKey]: val }));
+                          }}
+                          onBlur={() =>
                             updateStepConfig(stepKey, {
                               provider: {
                                 ...cfg.provider,
-                                ignore: e.target.value
-                                  .split(',')
-                                  .map((s) => s.trim())
-                                  .filter(Boolean),
+                                ignore: splitCsvList(providerDrafts[ignoreKey]),
                               },
                             })
                           }
@@ -405,16 +591,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    GitHub Personal Access Token（<code>gist</code> スコープのみ付与）
-                  </label>
-                  <input
-                    type="password"
-                    value={settings.gistToken}
-                    onChange={(e) => updateSettings({ gistToken: e.target.value })}
-                    placeholder="ghp_... または github_pat_..."
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100 font-mono"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-slate-400">
+                      GitHub Personal Access Token（<code>gist</code> スコープのみ付与）
+                    </label>
+                    <span className="text-[10px] text-slate-500 font-mono">
+                      保存中: {formatKeyPreview(settings.gistToken)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      name="ww_gist_pat_field"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      value={gistTokenDraft}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setGistTokenDraft(val);
+                        updateSettings({ gistToken: val });
+                      }}
+                      placeholder="ghp_... または github_pat_..."
+                      className={`flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-sky-500 ${
+                        showGistToken ? '' : 'mask-secret'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowGistToken((v) => !v)}
+                      className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 shrink-0"
+                      title={showGistToken ? 'トークンを隠す' : 'トークンを表示'}
+                    >
+                      {showGistToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                    {gistTokenDraft && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGistTokenDraft('');
+                          updateSettings({ gistToken: '' });
+                        }}
+                        className="p-2 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-200 border border-slate-700 shrink-0"
+                        title="トークンをクリア"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
@@ -824,6 +1051,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
               </section>
             </>
           )}
+        </div>
+
+        {/* Footer with explicit commit & close */}
+        <div className="shrink-0 px-5 py-3 border-t border-slate-800 bg-slate-900/60 flex items-center justify-between gap-3">
+          <span className="text-[11px] text-emerald-400/90 flex items-center gap-1">
+            <Check className="w-3.5 h-3.5" />
+            変更はこのブラウザに自動保存されます
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              commitAllDrafts();
+              onClose();
+            }}
+            className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+          >
+            設定を確定して閉じる
+          </button>
         </div>
       </div>
     </div>
