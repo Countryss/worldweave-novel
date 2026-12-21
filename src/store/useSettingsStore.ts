@@ -62,8 +62,13 @@ function loadInitialSettings(): AppSettings {
       billingGuard: mergedBillingGuard,
       globalStoryNotes:
         typeof parsed.globalStoryNotes === 'string' ? parsed.globalStoryNotes : '',
+      globalNotesUpdatedAt:
+        typeof parsed.globalNotesUpdatedAt === 'number' ? parsed.globalNotesUpdatedAt : 0,
       worldTemplates: Array.isArray(parsed.worldTemplates) ? parsed.worldTemplates : [],
       userTemplates: Array.isArray(parsed.userTemplates) ? parsed.userTemplates : [],
+      deletedTemplateIds: Array.isArray(parsed.deletedTemplateIds)
+        ? parsed.deletedTemplateIds
+        : [],
       customPresets: Array.isArray(parsed.customPresets) ? parsed.customPresets : [],
     };
   } catch {
@@ -77,6 +82,25 @@ function persistSettings(settings: AppSettings): void {
   } catch {
     // Ignore quota errors
   }
+}
+
+type TemplatesChangedListener = () => void;
+let templatesChangedListener: TemplatesChangedListener | null = null;
+
+export function registerTemplatesChangeListener(fn: TemplatesChangedListener | null): void {
+  templatesChangedListener = fn;
+}
+
+function notifyTemplatesChanged(): void {
+  templatesChangedListener?.();
+}
+
+export interface SyncedTemplatesPayload {
+  globalStoryNotes: string;
+  globalNotesUpdatedAt: number;
+  worldTemplates: WorldTemplate[];
+  userTemplates: UserTemplate[];
+  deletedTemplateIds: string[];
 }
 
 interface SettingsState {
@@ -97,6 +121,7 @@ interface SettingsState {
   deleteWorldTemplate: (id: string) => void;
   saveUserTemplate: (tpl: UserTemplate) => void;
   deleteUserTemplate: (id: string) => void;
+  applySyncedTemplates: (payload: SyncedTemplatesPayload) => void;
   getAllPresets: () => ModelPreset[];
   importSettings: (patch: Partial<AppSettings>) => void;
 
@@ -112,12 +137,23 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   quotaLoading: false,
   quotaError: null,
 
-  updateSettings: (patch) =>
+  updateSettings: (patch) => {
+    const globalNotesChanged =
+      patch.globalStoryNotes !== undefined &&
+      patch.globalStoryNotes !== get().settings.globalStoryNotes;
     set((state) => {
-      const next = { ...state.settings, ...patch };
+      const next: AppSettings = {
+        ...state.settings,
+        ...patch,
+        ...(globalNotesChanged ? { globalNotesUpdatedAt: Date.now() } : {}),
+      };
       persistSettings(next);
       return { settings: next };
-    }),
+    });
+    if (globalNotesChanged) {
+      notifyTemplatesChanged();
+    }
+  },
 
   updateStepConfig: (step, patch) =>
     set((state) => {
@@ -197,43 +233,75 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       return { settings: next };
     }),
 
-  saveWorldTemplate: (tpl) =>
+  saveWorldTemplate: (tpl) => {
     set((state) => {
       const existing = state.settings.worldTemplates.filter((t) => t.id !== tpl.id);
       const next = {
         ...state.settings,
         worldTemplates: [tpl, ...existing],
+        deletedTemplateIds: state.settings.deletedTemplateIds.filter((id) => id !== tpl.id),
       };
       persistSettings(next);
       return { settings: next };
-    }),
+    });
+    notifyTemplatesChanged();
+  },
 
-  deleteWorldTemplate: (id) =>
+  deleteWorldTemplate: (id) => {
     set((state) => {
+      const nextDeleted = Array.from(new Set([...state.settings.deletedTemplateIds, id])).slice(
+        -200
+      );
       const next = {
         ...state.settings,
         worldTemplates: state.settings.worldTemplates.filter((t) => t.id !== id),
+        deletedTemplateIds: nextDeleted,
       };
       persistSettings(next);
       return { settings: next };
-    }),
+    });
+    notifyTemplatesChanged();
+  },
 
-  saveUserTemplate: (tpl) =>
+  saveUserTemplate: (tpl) => {
     set((state) => {
       const existing = state.settings.userTemplates.filter((t) => t.id !== tpl.id);
       const next = {
         ...state.settings,
         userTemplates: [tpl, ...existing],
+        deletedTemplateIds: state.settings.deletedTemplateIds.filter((id) => id !== tpl.id),
       };
       persistSettings(next);
       return { settings: next };
-    }),
+    });
+    notifyTemplatesChanged();
+  },
 
-  deleteUserTemplate: (id) =>
+  deleteUserTemplate: (id) => {
     set((state) => {
+      const nextDeleted = Array.from(new Set([...state.settings.deletedTemplateIds, id])).slice(
+        -200
+      );
       const next = {
         ...state.settings,
         userTemplates: state.settings.userTemplates.filter((t) => t.id !== id),
+        deletedTemplateIds: nextDeleted,
+      };
+      persistSettings(next);
+      return { settings: next };
+    });
+    notifyTemplatesChanged();
+  },
+
+  applySyncedTemplates: (payload) =>
+    set((state) => {
+      const next: AppSettings = {
+        ...state.settings,
+        globalStoryNotes: payload.globalStoryNotes,
+        globalNotesUpdatedAt: payload.globalNotesUpdatedAt,
+        worldTemplates: payload.worldTemplates,
+        userTemplates: payload.userTemplates,
+        deletedTemplateIds: payload.deletedTemplateIds,
       };
       persistSettings(next);
       return { settings: next };

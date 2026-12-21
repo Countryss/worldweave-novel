@@ -82,9 +82,12 @@ export interface AppSettings {
   customStep2Prompt: string;
   /** Global story defaults applied to all stories unless overridden by story-specific settings */
   globalStoryNotes: string;
+  globalNotesUpdatedAt: number;
   /** Reusable world & protagonist templates */
   worldTemplates: WorldTemplate[];
   userTemplates: UserTemplate[];
+  /** Tombstones for deleted templates so deletions sync cleanly across PC & mobile */
+  deletedTemplateIds: string[];
   /** God Mode (Debug): reveals true_event_log, causality_ledger, hidden character states, thinking_summary */
   godMode: boolean;
   /** Typography preferences for novel stream */
@@ -213,8 +216,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customStep1Prompt: '',
   customStep2Prompt: '',
   globalStoryNotes: '',
+  globalNotesUpdatedAt: 0,
   worldTemplates: [],
   userTemplates: [],
+  deletedTemplateIds: [],
   godMode: false,
   fontFamily: 'serif',
   fontSize: 'base',

@@ -1,7 +1,136 @@
 import type { Story } from '../../types/story';
+import type { UserTemplate, WorldTemplate } from '../../types/openrouter';
 
 const GITHUB_API = 'https://api.github.com';
 const INDEX_FILENAME = 'worldweave_index.json';
+const TEMPLATES_FILENAME = 'worldweave_templates.json';
+
+export interface SyncedTemplatesBundle {
+  version: 1;
+  globalStoryNotes: string;
+  globalNotesUpdatedAt: number;
+  worldTemplates: WorldTemplate[];
+  userTemplates: UserTemplate[];
+  deletedTemplateIds: string[];
+  updatedAt: number;
+}
+
+/**
+ * Merges local and remote global settings + world/user templates safely without losing data.
+ * Never includes API keys or tokens.
+ */
+export function mergeTemplatesBundles(
+  local: Omit<SyncedTemplatesBundle, 'version' | 'updatedAt'>,
+  remote: Partial<SyncedTemplatesBundle> | null
+): {
+  merged: SyncedTemplatesBundle;
+  shouldPush: boolean;
+  shouldApplyLocal: boolean;
+} {
+  if (!remote) {
+    const hasLocalContent =
+      Boolean(local.globalStoryNotes.trim()) ||
+      local.worldTemplates.length > 0 ||
+      local.userTemplates.length > 0 ||
+      local.deletedTemplateIds.length > 0;
+    return {
+      merged: {
+        version: 1,
+        ...local,
+        updatedAt: Date.now(),
+      },
+      shouldPush: hasLocalContent,
+      shouldApplyLocal: false,
+    };
+  }
+
+  const remoteWorld = Array.isArray(remote.worldTemplates) ? remote.worldTemplates : [];
+  const remoteUser = Array.isArray(remote.userTemplates) ? remote.userTemplates : [];
+  const remoteDeleted = Array.isArray(remote.deletedTemplateIds) ? remote.deletedTemplateIds : [];
+  const remoteNotes = typeof remote.globalStoryNotes === 'string' ? remote.globalStoryNotes : '';
+  const remoteNotesTs =
+    typeof remote.globalNotesUpdatedAt === 'number' ? remote.globalNotesUpdatedAt : 0;
+
+  // Union tombstones (keep last 200)
+  const deletedSet = new Set([...local.deletedTemplateIds, ...remoteDeleted]);
+
+  // Helper to merge template lists by id using latest updatedAt, respecting tombstones
+  function mergeById<T extends { id: string; updatedAt: number }>(
+    localList: T[],
+    remoteList: T[]
+  ): T[] {
+    const map = new Map<string, T>();
+    for (const item of remoteList) {
+      if (!deletedSet.has(item.id)) map.set(item.id, item);
+    }
+    for (const item of localList) {
+      if (deletedSet.has(item.id)) continue;
+      const existing = map.get(item.id);
+      if (!existing || item.updatedAt >= existing.updatedAt) {
+        map.set(item.id, item);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  const mergedWorld = mergeById(local.worldTemplates, remoteWorld);
+  const mergedUser = mergeById(local.userTemplates, remoteUser);
+
+  // Merge globalStoryNotes by latest timestamp (or non-empty if one side is untouched)
+  let mergedNotes = local.globalStoryNotes;
+  let mergedNotesTs = local.globalNotesUpdatedAt;
+  if (remoteNotesTs > local.globalNotesUpdatedAt) {
+    mergedNotes = remoteNotes;
+    mergedNotesTs = remoteNotesTs;
+  } else if (
+    remoteNotesTs === local.globalNotesUpdatedAt &&
+    !local.globalStoryNotes.trim() &&
+    remoteNotes.trim()
+  ) {
+    mergedNotes = remoteNotes;
+    mergedNotesTs = remoteNotesTs;
+  }
+
+  const mergedDeleted = Array.from(deletedSet).slice(-200);
+
+  const merged: SyncedTemplatesBundle = {
+    version: 1,
+    globalStoryNotes: mergedNotes,
+    globalNotesUpdatedAt: mergedNotesTs,
+    worldTemplates: mergedWorld,
+    userTemplates: mergedUser,
+    deletedTemplateIds: mergedDeleted,
+    updatedAt: Date.now(),
+  };
+
+  const localSignature = JSON.stringify({
+    n: local.globalStoryNotes,
+    t: local.globalNotesUpdatedAt,
+    w: local.worldTemplates,
+    u: local.userTemplates,
+    d: local.deletedTemplateIds,
+  });
+  const remoteSignature = JSON.stringify({
+    n: remoteNotes,
+    t: remoteNotesTs,
+    w: remoteWorld,
+    u: remoteUser,
+    d: remoteDeleted,
+  });
+  const mergedSignature = JSON.stringify({
+    n: merged.globalStoryNotes,
+    t: merged.globalNotesUpdatedAt,
+    w: merged.worldTemplates,
+    u: merged.userTemplates,
+    d: merged.deletedTemplateIds,
+  });
+
+  return {
+    merged,
+    shouldPush: mergedSignature !== remoteSignature,
+    shouldApplyLocal: mergedSignature !== localSignature,
+  };
+}
 
 export interface GistIndexEntry {
   id: string;
@@ -31,6 +160,7 @@ export interface GistSyncResult {
   pushed: number;
   pulled: number;
   conflicts: GistConflictInfo[];
+  syncedTemplates?: SyncedTemplatesBundle;
   syncedAt: number;
 }
 
@@ -146,20 +276,31 @@ export async function ensurePrivateGist(
 
 /**
  * Bidirectional sync with optimistic concurrency control.
- * Never writes API keys or tokens to Gist — only Story data.
+ * Never writes API keys or tokens to Gist — only Story data & global/world/user templates.
  */
 export async function syncStoriesWithGist(
   token: string,
   gistId: string | undefined,
   localStories: Story[],
   onSaveLocal: (story: Story) => Promise<void>,
-  forcePushStoryIds?: Set<string>
+  forcePushStoryIds?: Set<string>,
+  localTemplates?: Omit<SyncedTemplatesBundle, 'version' | 'updatedAt'>
 ): Promise<GistSyncResult> {
   const gist = await ensurePrivateGist(token, gistId);
 
-  // Parse remote stories
+  // Parse remote stories and optional remote templates bundle
   const remoteMap = new Map<string, Story>();
+  let remoteTemplates: Partial<SyncedTemplatesBundle> | null = null;
   for (const [filename, fileObj] of Object.entries(gist.files ?? {})) {
+    if (filename === TEMPLATES_FILENAME) {
+      try {
+        const content = await fetchGistFileContent(fileObj);
+        remoteTemplates = JSON.parse(content) as Partial<SyncedTemplatesBundle>;
+      } catch {
+        // Ignore malformed templates file safely
+      }
+      continue;
+    }
     if (!filename.startsWith('story_') || !filename.endsWith('.json')) continue;
     try {
       const content = await fetchGistFileContent(fileObj);
@@ -177,6 +318,20 @@ export async function syncStoriesWithGist(
   const conflicts: GistConflictInfo[] = [];
   let pushed = 0;
   let pulled = 0;
+
+  let syncedTemplates: SyncedTemplatesBundle | undefined;
+  if (localTemplates) {
+    const { merged, shouldPush, shouldApplyLocal } = mergeTemplatesBundles(
+      localTemplates,
+      remoteTemplates
+    );
+    if (shouldPush) {
+      filesToPatch[TEMPLATES_FILENAME] = { content: JSON.stringify(merged, null, 2) };
+    }
+    if (shouldApplyLocal) {
+      syncedTemplates = merged;
+    }
+  }
 
   const mergedSummaries: GistIndexEntry[] = [];
 
@@ -313,6 +468,7 @@ export async function syncStoriesWithGist(
     pushed,
     pulled,
     conflicts,
+    syncedTemplates,
     syncedAt: Date.now(),
   };
 }

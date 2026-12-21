@@ -22,7 +22,10 @@ import {
 } from '../lib/engine/turnEngine';
 import { RefusalError } from '../lib/api/openrouter';
 import { evaluateBillingGuard, isFreeModelId } from '../lib/api/openrouterQuota';
-import { useSettingsStore } from './useSettingsStore';
+import {
+  registerTemplatesChangeListener,
+  useSettingsStore,
+} from './useSettingsStore';
 import type { StepConfig } from '../types/openrouter';
 import type { Story, StorySummary, WorldState } from '../types/story';
 
@@ -463,7 +466,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
   clearError: () => set({ lastError: null, refusalDetected: false }),
 
   triggerGistSync: async (forcePushIds) => {
-    const { settings, updateSettings } = useSettingsStore.getState();
+    const { settings, updateSettings, applySyncedTemplates } = useSettingsStore.getState();
     if (!settings.gistToken.trim()) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       set({ syncStatus: 'offline', syncError: 'オフラインのためローカル保存のみ実行しました' });
@@ -480,11 +483,28 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
         async (remoteStory) => {
           await saveStory(remoteStory);
         },
-        forcePushIds
+        forcePushIds,
+        {
+          globalStoryNotes: settings.globalStoryNotes,
+          globalNotesUpdatedAt: settings.globalNotesUpdatedAt,
+          worldTemplates: settings.worldTemplates,
+          userTemplates: settings.userTemplates,
+          deletedTemplateIds: settings.deletedTemplateIds,
+        }
       );
 
       if (result.gistId && result.gistId !== settings.gistId) {
         updateSettings({ gistId: result.gistId });
+      }
+
+      if (result.syncedTemplates) {
+        applySyncedTemplates({
+          globalStoryNotes: result.syncedTemplates.globalStoryNotes,
+          globalNotesUpdatedAt: result.syncedTemplates.globalNotesUpdatedAt,
+          worldTemplates: result.syncedTemplates.worldTemplates,
+          userTemplates: result.syncedTemplates.userTemplates,
+          deletedTemplateIds: result.syncedTemplates.deletedTemplateIds,
+        });
       }
 
       const summaries = await listStorySummaries();
@@ -540,3 +560,8 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
     }
   },
 }));
+
+// Automatically sync to private Gist when global settings or world/user templates change
+registerTemplatesChangeListener(() => {
+  scheduleAutoSync(() => useStoryStore.getState().triggerGistSync());
+});

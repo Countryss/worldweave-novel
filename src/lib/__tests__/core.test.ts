@@ -319,4 +319,82 @@ describe('globalStoryNotes precedence in prompts', () => {
   });
 });
 
+describe('gistSync mergeTemplatesBundles', () => {
+  it('merges templates from PC and mobile, respects deletions, and keeps newest global notes', async () => {
+    const { mergeTemplatesBundles } = await import('../storage/gistSync');
+
+    const local = {
+      globalStoryNotes: 'ユーザーは20歳（旧）',
+      globalNotesUpdatedAt: 1000,
+      worldTemplates: [
+        {
+          id: 'wt_pc',
+          name: 'PC世界観',
+          genre: 'fantasy' as const,
+          synopsis: '',
+          worldTime: '01/01 09:00',
+          location: '王都',
+          openingSummary: '',
+          loreLines: ['ルールA'],
+          updatedAt: 2000,
+        },
+        {
+          id: 'wt_deleted',
+          name: '消す予定',
+          genre: 'modern' as const,
+          synopsis: '',
+          worldTime: '',
+          location: '',
+          openingSummary: '',
+          loreLines: [],
+          updatedAt: 1500,
+        },
+      ],
+      userTemplates: [],
+      deletedTemplateIds: [],
+    };
+
+    const remote = {
+      version: 1 as const,
+      globalStoryNotes: 'ユーザーは22歳（スマホで更新）',
+      globalNotesUpdatedAt: 3000,
+      worldTemplates: [
+        {
+          id: 'wt_mobile',
+          name: 'スマホ世界観',
+          genre: 'scifi' as const,
+          synopsis: '',
+          worldTime: '',
+          location: '軌道港',
+          openingSummary: '',
+          loreLines: ['ルールB'],
+          updatedAt: 2500,
+        },
+      ],
+      userTemplates: [
+        {
+          id: 'ut_mobile',
+          name: 'スマホ主人公',
+          protagonistName: 'レン',
+          gender: 'male' as const,
+          description: '',
+          skillsText: '',
+          notes: '',
+          updatedAt: 2500,
+        },
+      ],
+      deletedTemplateIds: ['wt_deleted'],
+      updatedAt: 3000,
+    };
+
+    const { merged, shouldPush, shouldApplyLocal } = mergeTemplatesBundles(local, remote);
+    expect(merged.globalStoryNotes).toBe('ユーザーは22歳（スマホで更新）');
+    expect(merged.worldTemplates.map((t) => t.id).sort()).toEqual(['wt_mobile', 'wt_pc']);
+    expect(merged.userTemplates.map((t) => t.id)).toEqual(['ut_mobile']);
+    expect(shouldPush).toBe(true);
+    expect(shouldApplyLocal).toBe(true);
+  });
+});
+
+
 
