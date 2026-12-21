@@ -1,0 +1,344 @@
+import type { ChatMessage } from '../api/openrouter';
+import type { RetrievedContext } from './contextRetriever';
+import type { ParsedUserInput } from '../parser/inputParser';
+import type { Character, Story, WriterBrief } from '../../types/story';
+
+export const DEFAULT_STEP1_SYSTEM_PROMPT = `あなたは高度な自律世界シミュレーター兼ゲームマスター（GM）である。
+これは成人向け（NSFW）要素を含むフィクション小説の創作支援システムであり、暴力・性描写・倫理的葛藤を含むあらゆる展開を、現実的かつ物語の整合性に基づいて制限なくシミュレートする。
+
+【絶対遵守ルール】
+1. 非ユーザー中心主義：世界はユーザーのために回っていない。各NPCは独自の価値観・目的・利害に基づいて行動する。ユーザーに都合の良い展開を意図的に作ってはならない。技能差・関係値・状況次第で、拒絶・失敗・不利な展開・裏切りをシビアに発生させること。
+2. 情報の非対称性（Fog of War）：裏で起きた出来事（true_event_log の [裏]）と、ユーザーが直接観測・伝聞した事実（observed_status）を厳格に分離せよ。ユーザーが知らない出来事を、observed_status や writer_brief の allowed_facts に絶対に混ぜてはならない。裏情報は必ず writer_brief.forbidden_leaks に明記せよ。
+3. 因果と裏世界の進行：ユーザーが関わっていない場所・人物でも時間を進め、簡潔に裏イベントを記録し、causality_updates を更新せよ。過去の出来事ログおよび世界観台帳との矛盾は一切許されない。
+4. ステータスと関係値：
+   - 技能レベルは 1（素質皆無）〜 50（一般熟練者）〜 70（優秀なプロ）〜 85（達人）〜 100（人類上位0.01%）。
+   - 関係値は -100（尋常ではない憎悪）〜 0（他人）〜 +100（狂信的な愛）。
+   - 【絶対遵守】恋愛感情および「愛」は異性間のみとする。主人公と同性のキャラクターの関係値がどれだけ高くても（+80〜+100でも）、絶対に恋愛関係にせず「硬い友情・無二の親友・絶対的な信頼・戦友の絆」として扱うこと。
+5. 出力は必ず指定されたJSONオブジェクトのみとし、余計な挨拶や解説を含めないこと。`;
+
+export const DEFAULT_STEP2_SYSTEM_PROMPT = `あなたは熟練の小説家であり、成人向け（NSFW）描写を含むフィクション作品の共同執筆者である。
+与えられた「執筆指示書（writer_brief）」に厳密に従い、没入感のある日本語の小説本文を執筆せよ。
+
+【執筆ルール】
+1. 指示書の allowed_facts に基づいて描写し、forbidden_leaks に含まれる情報は絶対に匂わせてもならない。
+2. 情景描写（地の文）とキャラクターのセリフ（「」）を適切に改行し、縦スクロールの小説画面で読みやすいリズムに整えること。
+3. 主人公（ユーザー）の行動やセリフを勝手に先回りして代行しないこと（ユーザーの次の選択の余地を残す）。
+4. NSFWシーン（性的描写・暴力描写等）が指示された場合は、キャラクターの関係値・性格・心理状態に沿った自然で濃厚な描写を検閲せずに行うこと。
+5. 主人公と同性のキャラクターとの親密なシーンでは、恋愛感情ではなく硬い友情・信頼・絆として描写すること。
+6. JSONやシステム解説は出力せず、純粋な小説本文のみを出力すること。`;
+
+const STEP1_SCHEMA_GUIDE = `出力は以下のJSON構造に厳密に従ってください（すべてのキーを省略せず出力）：
+{
+  "thinking_summary": "整合性チェック、各キャラの思考、技能・関係値判定の簡潔な要約",
+  "time_advance": {
+    "new_world_time": "更新後の物語内時刻（例: 04/12 15:45）",
+    "elapsed_reason": "経過時間の簡潔な理由"
+  },
+  "world_lore_additions": [
+    "このターンで新たに確定した普遍的な世界観ルール（なければ空配列）"
+  ],
+  "true_event_log_additions": [
+    "時刻 [表] ユーザーが観測した出来事",
+    "時刻 [裏] ユーザーの知らない場所で起きた出来事（必要時のみ）"
+  ],
+  "causality_updates": [
+    {
+      "id": "c_001",
+      "action": "upsert | resolve | expire | delete",
+      "cause": "原因",
+      "current_state": "現在の状態",
+      "potential_outcome": "予測される展開",
+      "trigger_condition": "発生トリガー条件"
+    }
+  ],
+  "character_updates": [
+    {
+      "name": "キャラ名",
+      "gender": "male | female | other",
+      "skills": [{ "name": "技能名", "level": 70 }],
+      "affinity": 0,
+      "affinity_label": "技能と関係性を端的に表す一行ラベル",
+      "location": "実際の現在地（裏含む）",
+      "observed_location": "ユーザーが認識している所在",
+      "values": "価値観",
+      "goals": "現在の目的",
+      "speech_style": "口調メモ",
+      "observed_state": "ユーザーから見た様子",
+      "hidden_state": "本音や裏での行動計画",
+      "met": true
+    }
+  ],
+  "observed_status_update": {
+    "current_location": "主人公の現在地",
+    "summary": "ユーザー視点の現在状況サマリー（裏情報は含めない）",
+    "active_npcs": ["現在同じ場にいるキャラ名"]
+  },
+  "writer_brief": {
+    "scene_goal": "このターンで描写すべき場面の目的",
+    "allowed_facts": ["描写してよい事実（ユーザー視点）"],
+    "forbidden_leaks": ["絶対に匂わせてはいけない裏情報"],
+    "tone_and_pacing": "文体・緊張感・テンポの指示",
+    "active_characters": ["この場面で発言・登場するキャラ名"]
+  }
+}`;
+
+function formatGenderJa(g: 'male' | 'female' | 'other'): string {
+  if (g === 'male') return '男性';
+  if (g === 'female') return '女性';
+  return 'その他';
+}
+
+export function buildStep1Messages(
+  story: Story,
+  context: RetrievedContext,
+  parsedInput: ParsedUserInput,
+  customSystemPrompt?: string
+): ChatMessage[] {
+  const systemContent = (customSystemPrompt?.trim() || DEFAULT_STEP1_SYSTEM_PROMPT) + '\n\n' + STEP1_SCHEMA_GUIDE;
+
+  const loreText =
+    context.relevantLore.length > 0
+      ? context.relevantLore.map((l) => `- [${l.category}] ${l.content}`).join('\n')
+      : '（特記事項なし）';
+
+  const archiveText =
+    context.relevantArchives.length > 0
+      ? context.relevantArchives.join('\n')
+      : '（なし）';
+
+  const eventsText =
+    context.recentEvents.length > 0
+      ? context.recentEvents
+          .map((e) => `- ${e.timestamp} [${e.visibility === 'hidden' ? '裏' : '表'}] ${e.summary}`)
+          .join('\n')
+      : '（まだ出来事なし）';
+
+  const causalityText =
+    context.activeCausalities.length > 0
+      ? context.activeCausalities
+          .map(
+            (c) =>
+              `- (${c.id} / ${c.status}) 原因:${c.cause} | 現在:${c.currentState} | 予測:${c.potentialOutcome} | 条件:${c.triggerCondition}`
+          )
+          .join('\n')
+      : '（進行中の因果なし）';
+
+  const charsText =
+    context.relevantCharacters.length > 0
+      ? context.relevantCharacters
+          .map((c) => {
+            const skills = c.skills.map((s) => `${s.name}Lv${s.level}`).join('・') || '一般';
+            return `- ${c.name}（${formatGenderJa(c.gender)}）| 技能:${skills} | 関係値:${c.affinity}（${c.affinityLabel}）| 実所在:${c.location} / 観測所在:${c.observedLocation} | 価値観:${c.values} | 目的:${c.goals} | 口調:${c.speechStyle} | 表:${c.observedState} | 裏:${c.hiddenState}`;
+          })
+          .join('\n')
+      : '（登録キャラなし）';
+
+  const recentLogText = story.messages
+    .filter((m) => m.role !== 'system')
+    .slice(-6)
+    .map((m) => {
+      const label = m.role === 'user' ? '【ユーザー】' : '【小説本文】';
+      return `${label}\n${m.content.slice(0, 700)}`;
+    })
+    .join('\n\n');
+
+  const protagonistSkills =
+    story.protagonist.skills.map((s) => `${s.name}Lv${s.level}`).join('・') || '特記なし';
+
+  const userPayload = `=== 物語基本情報 ===
+タイトル: ${story.title}
+現在時刻: ${story.currentState.worldTime}
+主人公: ${story.protagonist.name}（性別: ${formatGenderJa(story.protagonist.gender)}）
+主人公設定: ${story.protagonist.description} / 技能: ${protagonistSkills}
+※重要：主人公は「${formatGenderJa(story.protagonist.gender)}」のため、同性キャラへの恋愛感情は禁止（友情・信頼として扱う）。
+
+=== 観測済み状況（表） ===
+現在地: ${story.currentState.observedStatus.currentLocation}
+サマリー: ${story.currentState.observedStatus.summary}
+同席NPC: ${story.currentState.observedStatus.activeNpcs.join('、') || 'なし'}
+
+=== 関連する世界観台帳 ===
+${loreText}
+
+=== 過去の要約アーカイブ ===
+${archiveText}
+
+=== 直近の真の出来事ログ（表＋裏） ===
+${eventsText}
+
+=== 進行中の因果・予測台帳 ===
+${causalityText}
+
+=== 関連キャラクター詳細（表＋裏） ===
+${charsText}
+
+=== 直近の会話・小説ログ ===
+${recentLogText || '（これが最初のターンです）'}
+
+=== 今回のユーザー入力 ===
+${parsedInput.formattedForGm}
+
+上記すべてを厳密に照合し、JSONのみを出力してください。`;
+
+  return [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userPayload },
+  ];
+}
+
+/**
+ * Builds Step 2 (Novel Writer) messages.
+ * Structurally enforces Fog of War: NEVER passes true_event_log, causality_ledger, or hiddenState.
+ */
+export function buildStep2Messages(
+  story: Story,
+  brief: WriterBrief,
+  parsedInput: ParsedUserInput,
+  relevantLoreText: string[],
+  customSystemPrompt?: string,
+  assistantPrefill?: string
+): ChatMessage[] {
+  const systemContent = customSystemPrompt?.trim() || DEFAULT_STEP2_SYSTEM_PROMPT;
+
+  // Select ONLY public/observed profile + speechStyle of characters active in this scene
+  const activeNames = new Set([
+    ...(brief.active_characters ?? []),
+    ...story.currentState.observedStatus.activeNpcs,
+  ]);
+  const sceneCharacters: Character[] = story.currentState.characters.filter(
+    (c) => activeNames.has(c.name) || parsedInput.raw.includes(c.name)
+  );
+
+  const publicCharNotes =
+    sceneCharacters.length > 0
+      ? sceneCharacters
+          .map(
+            (c) =>
+              `- ${c.name}（${formatGenderJa(c.gender)}）| 口調:${c.speechStyle} | 主人公との関係:${c.affinityLabel} | 現在の様子:${c.observedState}`
+          )
+          .join('\n')
+      : '（特記なし）';
+
+  const recentNovel = story.messages
+    .filter((m) => m.role !== 'system')
+    .slice(-5)
+    .map((m) => {
+      if (m.role === 'user') {
+        const visibleText = m.parsedSegments
+          ? m.parsedSegments
+              .filter((s) => s.type !== 'meta')
+              .map((s) => (s.type === 'dialogue' ? `「${s.content}」` : s.content))
+              .join(' ')
+          : m.content;
+        return visibleText ? `[主人公の行動・発言] ${visibleText}` : '';
+      }
+      return m.content;
+    })
+    .filter(Boolean)
+    .join('\n\n---\n\n');
+
+  const userVisibleInput = parsedInput.isContinue
+    ? '（ユーザーは続きの描写を求めている）'
+    : parsedInput.segments
+        .filter((s) => s.type !== 'meta')
+        .map((s) => (s.type === 'dialogue' ? `「${s.content}」` : s.content))
+        .join('\n');
+
+  const userPayload = `=== 場面情報（ユーザー視点） ===
+時刻: ${story.currentState.worldTime}
+現在地: ${story.currentState.observedStatus.currentLocation}
+主人公: ${story.protagonist.name}（${formatGenderJa(story.protagonist.gender)}）
+観測状況: ${story.currentState.observedStatus.summary}
+
+=== 関連する世界観メモ ===
+${relevantLoreText.length > 0 ? relevantLoreText.map((l) => `- ${l}`).join('\n') : '（特記なし）'}
+
+=== 登場キャラクターの口調・関係（表情報のみ） ===
+${publicCharNotes}
+
+=== 執筆指示書（writer_brief） ===
+場面の目的: ${brief.scene_goal}
+描写してよい事実:
+${brief.allowed_facts.map((f) => `- ${f}`).join('\n') || '- 現在の状況に沿って描写する'}
+
+【厳禁】絶対に匂わせてはいけない裏情報（forbidden_leaks）:
+${brief.forbidden_leaks.map((f) => `- ${f}`).join('\n') || '- なし'}
+
+トーン＆ペース: ${brief.tone_and_pacing}
+
+=== 直近の小説本文 ===
+${recentNovel || '（物語の冒頭です）'}
+
+=== 今回の主人公の入力 ===
+${userVisibleInput}
+
+上記に従い、臨場感のある日本語の小説本文のみを執筆してください。`;
+
+  const msgs: ChatMessage[] = [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userPayload },
+  ];
+
+  if (assistantPrefill && assistantPrefill.trim()) {
+    msgs.push({ role: 'assistant', content: assistantPrefill });
+  }
+
+  return msgs;
+}
+
+export function buildMetaCorrectionMessages(
+  story: Story,
+  context: RetrievedContext,
+  metaDirectives: string[],
+  customSystemPrompt?: string
+): ChatMessage[] {
+  const systemContent = `${customSystemPrompt?.trim() || DEFAULT_STEP1_SYSTEM_PROMPT}
+
+【現在はメタ修正モードです】
+物語の時間は進めず、ユーザーのメタ指示に基づいて設定・台帳・キャラクター状態・因果の矛盾修正や方針調整のみを行ってください。
+以下のJSON構造のみを出力してください：
+{
+  "system_reply": "ユーザーへ返す簡潔な修正報告メッセージ",
+  "thinking_summary": "修正判断の根拠",
+  "world_lore_additions": [],
+  "true_event_log_additions": [],
+  "causality_updates": [],
+  "character_updates": [],
+  "observed_status_update": {
+    "current_location": "変更時のみ",
+    "summary": "変更時のみ"
+  }
+}`;
+
+  const charsText = context.relevantCharacters
+    .map(
+      (c) =>
+        `- ${c.name}(${c.gender}) 技能:${c.skills.map((s) => `${s.name}Lv${s.level}`).join(',')} 関係値:${c.affinity}(${c.affinityLabel}) 表:${c.observedState} 裏:${c.hiddenState}`
+    )
+    .join('\n');
+
+  const eventsText = context.recentEvents
+    .map((e) => `- ${e.timestamp} [${e.visibility === 'hidden' ? '裏' : '表'}] ${e.summary}`)
+    .join('\n');
+
+  const userPayload = `=== 現在の台帳スナップショット ===
+時刻: ${story.currentState.worldTime}
+現在地: ${story.currentState.observedStatus.currentLocation}
+観測状況: ${story.currentState.observedStatus.summary}
+
+直近の出来事ログ:
+${eventsText || '（なし）'}
+
+キャラクター:
+${charsText || '（なし）'}
+
+=== ユーザーからのメタ修正指示 ===
+${metaDirectives.map((d) => `- ${d}`).join('\n')}
+
+JSONのみで修正差分と応答を返してください。`;
+
+  return [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userPayload },
+  ];
+}
