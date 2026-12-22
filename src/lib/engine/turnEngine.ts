@@ -235,6 +235,7 @@ export async function executeTurn(
     forbidden_leaks: step1Res.data.writer_brief.forbidden_leaks,
     tone_and_pacing: step1Res.data.writer_brief.tone_and_pacing,
     active_characters: step1Res.data.writer_brief.active_characters,
+    npc_initiatives: step1Res.data.writer_brief.npc_initiatives,
   };
 
   const step2Config = overrideStep2Config ?? settings.step2;

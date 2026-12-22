@@ -82,6 +82,7 @@ export interface WriterBrief {
   forbidden_leaks: string[];
   tone_and_pacing: string;
   active_characters?: string[];
+  npc_initiatives?: string[];
 }
 
 export interface TokenUsage {

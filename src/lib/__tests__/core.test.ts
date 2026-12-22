@@ -396,5 +396,47 @@ describe('gistSync mergeTemplatesBundles', () => {
   });
 });
 
+describe('NPC autonomy & npc_initiatives', () => {
+  it('parses npc_initiatives with backward-compatible default and injects them into Step 2 prompt', async () => {
+    const { buildStep1Messages, buildStep2Messages } = await import('../engine/prompts');
 
+    const parsedWithout = step1OutputSchema.parse({ writer_brief: { scene_goal: '会話' } });
+    expect(parsedWithout.writer_brief.npc_initiatives).toEqual([]);
 
+    const parsedWith = step1OutputSchema.parse({
+      writer_brief: {
+        scene_goal: '酒場での駆け引き',
+        npc_initiatives: ['山田：返答を待たずに道具を片付け始める'],
+      },
+    });
+    expect(parsedWith.writer_brief.npc_initiatives).toEqual([
+      '山田：返答を待たずに道具を片付け始める',
+    ]);
+
+    const state = createBaseWorldState();
+    const story: Story = {
+      id: 'st_auto',
+      title: 'テスト',
+      genre: 'fantasy',
+      synopsis: '',
+      protagonist: { name: '太郎', gender: 'male', description: '', skills: [], notes: '' },
+      initialState: state,
+      currentState: state,
+      messages: [],
+      totalUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+      createdAt: 1,
+      updatedAt: 1,
+      revision: 1,
+    };
+
+    const parsed = parseUserInput('「少し聞きたいことがある」');
+    const ctx = retrieveRelevantContext(story, parsed.raw);
+    const step1 = buildStep1Messages(story, ctx, parsed);
+    expect(step1[0].content).toContain('指示待ちNPC');
+    expect(step1[1].content).toContain('npc_initiatives');
+
+    const step2 = buildStep2Messages(story, parsedWith.writer_brief, parsed, []);
+    expect(step2[1].content).toContain('山田：返答を待たずに道具を片付け始める');
+    expect(step2[1].content).toContain('機械的な確認・お伺い質問で締めず');
+  });
+});

@@ -68,6 +68,7 @@ export const step1OutputSchema = z.object({
       forbidden_leaks: z.array(z.string()).optional().default([]),
       tone_and_pacing: z.string().optional().default('現実的で没入感のある描写'),
       active_characters: z.array(z.string()).optional().default([]),
+      npc_initiatives: z.array(z.string()).optional().default([]),
     })
     .optional()
     .default({
@@ -76,6 +77,7 @@ export const step1OutputSchema = z.object({
       forbidden_leaks: [],
       tone_and_pacing: '現実的で没入感のある描写',
       active_characters: [],
+      npc_initiatives: [],
     }),
 });
 
