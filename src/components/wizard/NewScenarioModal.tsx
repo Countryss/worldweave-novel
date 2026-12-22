@@ -8,7 +8,7 @@ import {
   optimizeUserSettings,
   optimizeWorldSettings,
 } from '../../lib/engine/settingOptimizer';
-import { z } from 'zod';
+import { aiGeneratedScenarioSchema } from '../../types/scenarioSchema';
 import type { Gender, GenreKey, Story, WorldState } from '../../types/story';
 
 interface NewScenarioModalProps {
@@ -152,30 +152,6 @@ const TEMPLATES: GenreTemplate[] = [
     openingSummary: '物語が始まろうとしている。',
   },
 ];
-
-const aiGeneratedScenarioSchema = z.object({
-  title: z.string().min(1),
-  synopsis: z.string().default(''),
-  worldTime: z.string().default('04/12 18:00'),
-  location: z.string().default('街角'),
-  openingSummary: z.string().default('物語が始まった。'),
-  lore: z.array(z.string()).default([]),
-  npc: z
-    .object({
-      name: z.string().min(1),
-      gender: z.enum(['male', 'female', 'other']).default('female'),
-      skillName: z.string().default('一般技能'),
-      skillLevel: z.coerce.number().min(1).max(100).default(60),
-      affinity: z.coerce.number().min(-100).max(100).default(0),
-      affinityLabel: z.string().default('初対面'),
-      values: z.string().default('独自の価値観'),
-      goals: z.string().default('独自の目的'),
-      speechStyle: z.string().default('自然な口調'),
-      observedState: z.string().default('そこにいる'),
-      hiddenState: z.string().default('秘密を抱えている'),
-    })
-    .optional(),
-});
 
 function parseSkillsText(raw: string) {
   return raw
@@ -325,13 +301,13 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
         model: settings.step1.model,
         provider: settings.step1.provider,
         temperature: 0.75,
-        maxTokens: 1500,
+        maxTokens: 2200,
         jsonMode: true,
         messages: [
           {
             role: 'system',
             content:
-              'あなたは自律世界小説のシナリオ設計者です。ユーザーのテーマから、現実的でシビアな初期設定をJSONのみで出力してください。キー: title, synopsis, worldTime, location, openingSummary, lore (string[]), npc ({name, gender, skillName, skillLevel, affinity, affinityLabel, values, goals, speechStyle, observedState, hiddenState})',
+              'あなたは自律世界小説のシナリオ設計者です。ユーザーのテーマから、現実的でシビアな初期設定をJSONのみで出力してください。キー: title, synopsis, worldTime, location, openingSummary, lore (string[]), npc (配列ではなく単一オブジェクト: {name, gender ("male"|"female"|"other"), skillName, skillLevel (1-100), affinity (-100..100), affinityLabel, values, goals, speechStyle, observedState, hiddenState})',
           },
           {
             role: 'user',

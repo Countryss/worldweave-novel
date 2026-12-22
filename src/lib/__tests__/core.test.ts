@@ -480,4 +480,51 @@ describe('step1OutputSchema alias normalization', () => {
   });
 });
 
+describe('aiGeneratedScenarioSchema', () => {
+  it('accepts npc as an array, normalizes Japanese gender, skills array, and snake_case keys', async () => {
+    const { aiGeneratedScenarioSchema } = await import('../../types/scenarioSchema');
+
+    const parsed = aiGeneratedScenarioSchema.parse({
+      title: '灰色の廃都',
+      world_time: '秋・夕暮れ',
+      opening_summary: '廃屋で雨宿り中、見知らぬ女と出会った。',
+      world_lore: ['治安機関が崩壊している', { content: '水と薬が通貨代わり' }],
+      npc: [
+        {
+          name: 'セツナ',
+          gender: '女性',
+          skills: [{ name: '隠密', level: 82 }],
+          affinity: -15,
+          affinity_label: '警戒心の強い放浪者',
+          hidden_state: '追手から逃げている',
+        },
+        {
+          name: '二人目',
+          gender: '男性',
+        },
+      ],
+    });
+
+    expect(parsed.title).toBe('灰色の廃都');
+    expect(parsed.worldTime).toBe('秋・夕暮れ');
+    expect(parsed.openingSummary).toBe('廃屋で雨宿り中、見知らぬ女と出会った。');
+    expect(parsed.lore).toEqual(['治安機関が崩壊している', '水と薬が通貨代わり']);
+    expect(parsed.npc?.name).toBe('セツナ');
+    expect(parsed.npc?.gender).toBe('female');
+    expect(parsed.npc?.skillName).toBe('隠密');
+    expect(parsed.npc?.skillLevel).toBe(82);
+    expect(parsed.npc?.affinityLabel).toBe('警戒心の強い放浪者');
+  });
+
+  it('handles empty npc array gracefully without failing validation', async () => {
+    const { aiGeneratedScenarioSchema } = await import('../../types/scenarioSchema');
+    const parsed = aiGeneratedScenarioSchema.parse({
+      title: '静寂の荒野',
+      npc: [],
+    });
+    expect(parsed.npc).toBeUndefined();
+  });
+});
+
+
 
