@@ -440,3 +440,17 @@ describe('NPC autonomy & npc_initiatives', () => {
     expect(step2[1].content).toContain('機械的な確認・お伺い質問で締めず');
   });
 });
+
+describe('default safety flags', () => {
+  it('defaults allow_fallbacks and stopBeforePaidEnabled to false', async () => {
+    const { BUILTIN_PRESETS, DEFAULT_SETTINGS } = await import('../../types/openrouter');
+
+    expect(DEFAULT_SETTINGS.step1.provider.allow_fallbacks).toBe(false);
+    expect(DEFAULT_SETTINGS.step2.provider.allow_fallbacks).toBe(false);
+    for (const preset of BUILTIN_PRESETS) {
+      expect(preset.provider.allow_fallbacks).toBe(false);
+    }
+    expect(DEFAULT_SETTINGS.billingGuard.stopBeforePaidEnabled).toBe(false);
+  });
+});
+

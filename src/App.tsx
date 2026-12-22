@@ -200,7 +200,7 @@ export const App: React.FC = () => {
         ) : activeStory ? (
           <>
             <NovelStream readerMode={readerMode} />
-            {!readerMode && <SmartInputBar />}
+            {!readerMode && <SmartInputBar onOpenSettings={() => setShowSettings(true)} />}
           </>
         ) : (
           <div className="flex-1 flex items-center justify-center p-6">

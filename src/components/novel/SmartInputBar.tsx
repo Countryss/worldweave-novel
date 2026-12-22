@@ -1,10 +1,14 @@
 import React, { useRef, useState } from 'react';
-import { FastForward, ShieldAlert, Send, Square, Unlock } from 'lucide-react';
+import { AlertTriangle, FastForward, ShieldAlert, Send, Square, Unlock } from 'lucide-react';
 import { useStoryStore } from '../../store/useStoryStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { evaluateBillingGuard } from '../../lib/api/openrouterQuota';
 
-export const SmartInputBar: React.FC = () => {
+interface SmartInputBarProps {
+  onOpenSettings?: () => void;
+}
+
+export const SmartInputBar: React.FC<SmartInputBarProps> = ({ onOpenSettings }) => {
   const { activeStory, phase, sendInput, stopGeneration } = useStoryStore();
   const { settings, quotaInfo, unlockPaidUntilReset, switchBothStepsToFree } = useSettingsStore();
   const [text, setText] = useState('');
@@ -15,6 +19,15 @@ export const SmartInputBar: React.FC = () => {
   const isBusy = phase !== 'idle';
   const guardEval = evaluateBillingGuard(settings, quotaInfo);
   const isBlocked = guardEval.isChatBlocked;
+  const step1FallbackOn = settings.step1.provider.allow_fallbacks;
+  const step2FallbackOn = settings.step2.provider.allow_fallbacks;
+  const anyFallbackOn = step1FallbackOn || step2FallbackOn;
+  const fallbackTargetLabel =
+    step1FallbackOn && step2FallbackOn
+      ? 'Step 1・2'
+      : step1FallbackOn
+        ? 'Step 1'
+        : 'Step 2';
 
   /**
    * Wraps currently selected text with prefix/suffix, or inserts pair and places caret inside.
@@ -114,6 +127,21 @@ export const SmartInputBar: React.FC = () => {
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Small warning badge near chat input when provider fallback is enabled */}
+        {anyFallbackOn && (
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/50 hover:bg-amber-900/60 border border-amber-500/40 text-[10px] font-medium text-amber-300 transition-colors"
+              title="プロバイダーのフォールバックが有効です（タップして設定を開く）"
+            >
+              <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+              <span>フォールバックオン（{fallbackTargetLabel}）</span>
+            </button>
           </div>
         )}
 

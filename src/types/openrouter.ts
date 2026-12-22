@@ -114,7 +114,7 @@ export const BUILTIN_PRESETS: ModelPreset[] = [
     provider: {
       order: ['DeepInfra', 'Novita', 'Featherless'],
       ignore: ['Google AI Studio', 'Google Vertex'],
-      allow_fallbacks: true,
+      allow_fallbacks: false,
     },
     temperature: 0.85,
     maxTokens: 2800,
@@ -129,7 +129,7 @@ export const BUILTIN_PRESETS: ModelPreset[] = [
     provider: {
       order: [],
       ignore: [],
-      allow_fallbacks: true,
+      allow_fallbacks: false,
     },
     temperature: 0.8,
     maxTokens: 2800,
@@ -144,7 +144,7 @@ export const BUILTIN_PRESETS: ModelPreset[] = [
     provider: {
       order: [],
       ignore: [],
-      allow_fallbacks: true,
+      allow_fallbacks: false,
     },
     temperature: 0.8,
     maxTokens: 2400,
@@ -160,7 +160,7 @@ export const BUILTIN_PRESETS: ModelPreset[] = [
     provider: {
       order: ['DeepInfra', 'Novita'],
       ignore: ['Google AI Studio', 'Google Vertex'],
-      allow_fallbacks: true,
+      allow_fallbacks: false,
     },
     temperature: 0.5,
     maxTokens: 2400,
@@ -175,7 +175,7 @@ export const BUILTIN_PRESETS: ModelPreset[] = [
     provider: {
       order: ['DeepInfra', 'Mistral'],
       ignore: [],
-      allow_fallbacks: true,
+      allow_fallbacks: false,
     },
     temperature: 0.85,
     maxTokens: 2800,
@@ -192,7 +192,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     provider: {
       order: ['DeepInfra', 'Novita'],
       ignore: ['Google AI Studio', 'Google Vertex'],
-      allow_fallbacks: true,
+      allow_fallbacks: false,
     },
     temperature: 0.45,
     maxTokens: 2400,
@@ -203,7 +203,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     provider: {
       order: ['DeepInfra', 'Novita', 'Featherless'],
       ignore: ['Google AI Studio', 'Google Vertex'],
-      allow_fallbacks: true,
+      allow_fallbacks: false,
     },
     temperature: 0.85,
     maxTokens: 2800,
@@ -228,7 +228,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSyncGist: true,
   monthlyBudgetJpy: 1000,
   billingGuard: {
-    stopBeforePaidEnabled: true,
+    stopBeforePaidEnabled: false,
     paidOverrideUtcDate: null,
     localFreeCountUtcDate: '',
     localFreeCountUsed: 0,
