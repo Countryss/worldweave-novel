@@ -35,12 +35,42 @@ export const DEFAULT_STEP2_SYSTEM_PROMPT = `あなたは熟練の小説家であ
 6. 主人公と同性のキャラクターとの親密なシーンでは、恋愛感情ではなく硬い友情・信頼・絆として描写すること。
 7. JSONやシステム解説は出力せず、純粋な小説本文のみを出力すること。`;
 
-const STEP1_SCHEMA_GUIDE = `出力は以下のJSON構造に厳密に従ってください（すべてのキーを省略せず出力）：
+const STEP1_SCHEMA_GUIDE = `出力は以下のJSON構造に厳密に従ってください（すべてのキーを省略せず、この順序で出力）：
 {
   "thinking_summary": "整合性チェック、各NPCが自分の個性・価値観・都合から何をしたいか、技能・関係値判定の簡潔な要約",
   "time_advance": {
-    "new_world_time": "更新後の物語内時刻（例: 04/12 15:45）",
-    "elapsed_reason": "経過時間の簡潔な理由"
+    "new_world_time": "更新後の物語内時刻（毎ターン必ず出力。例: 04/12 15:45）",
+    "elapsed_reason": "経過時間の簡潔な理由（例: 2〜3分の会話）"
+  },
+  "observed_status_update": {
+    "current_location": "主人公の現在地（毎ターン必ず出力）",
+    "summary": "ユーザー視点の最新状況サマリー。このターンまでの会話・変化を踏まえ毎ターン必ず新しく書き換えること（前回の丸写し・省略禁止、裏情報は含めない）",
+    "active_npcs": ["現在同じ場にいるキャラ名"]
+  },
+  "character_updates": [
+    {
+      "name": "キャラ名",
+      "gender": "male | female | other",
+      "skills": [{ "name": "技能名", "level": 70 }],
+      "affinity": 0,
+      "affinity_label": "技能と関係性を端的に表す一行ラベル",
+      "location": "実際の現在地（裏含む）",
+      "observed_location": "ユーザーが認識している所在",
+      "values": "価値観",
+      "goals": "現在の目的",
+      "speech_style": "口調メモ",
+      "observed_state": "ユーザーから見た最新の様子（毎ターン変化を反映）",
+      "hidden_state": "本音や裏での行動計画",
+      "met": true
+    }
+  ],
+  "writer_brief": {
+    "scene_goal": "このターンで描写すべき場面の目的",
+    "allowed_facts": ["描写してよい事実（ユーザー視点）"],
+    "forbidden_leaks": ["絶対に匂わせてはいけない裏情報"],
+    "tone_and_pacing": "文体・緊張感・テンポの指示",
+    "active_characters": ["この場面で発言・登場するキャラ名"],
+    "npc_initiatives": ["キャラ名：そのキャラの個性・価値観・都合に基づき自分から起こす表向きの行動や態度（例：勝手に作業を進める／反論する／話を切り上げる。控えめな性格ならその通り遠慮する。裏情報ネタバレは厳禁）"]
   },
   "world_lore_additions": [
     "このターンで新たに確定した普遍的な世界観ルール（なければ空配列）"
@@ -58,37 +88,7 @@ const STEP1_SCHEMA_GUIDE = `出力は以下のJSON構造に厳密に従ってく
       "potential_outcome": "予測される展開",
       "trigger_condition": "発生トリガー条件"
     }
-  ],
-  "character_updates": [
-    {
-      "name": "キャラ名",
-      "gender": "male | female | other",
-      "skills": [{ "name": "技能名", "level": 70 }],
-      "affinity": 0,
-      "affinity_label": "技能と関係性を端的に表す一行ラベル",
-      "location": "実際の現在地（裏含む）",
-      "observed_location": "ユーザーが認識している所在",
-      "values": "価値観",
-      "goals": "現在の目的",
-      "speech_style": "口調メモ",
-      "observed_state": "ユーザーから見た様子",
-      "hidden_state": "本音や裏での行動計画",
-      "met": true
-    }
-  ],
-  "observed_status_update": {
-    "current_location": "主人公の現在地",
-    "summary": "ユーザー視点の現在状況サマリー（裏情報は含めない）",
-    "active_npcs": ["現在同じ場にいるキャラ名"]
-  },
-  "writer_brief": {
-    "scene_goal": "このターンで描写すべき場面の目的",
-    "allowed_facts": ["描写してよい事実（ユーザー視点）"],
-    "forbidden_leaks": ["絶対に匂わせてはいけない裏情報"],
-    "tone_and_pacing": "文体・緊張感・テンポの指示",
-    "active_characters": ["この場面で発言・登場するキャラ名"],
-    "npc_initiatives": ["キャラ名：そのキャラの個性・価値観・都合に基づき自分から起こす表向きの行動や態度（例：勝手に作業を進める／反論する／話を切り上げる。控えめな性格ならその通り遠慮する。裏情報ネタバレは厳禁）"]
-  }
+  ]
 }`;
 
 function formatGenderJa(g: 'male' | 'female' | 'other'): string {
@@ -202,7 +202,8 @@ ${parsedInput.formattedForGm}
 
 【厳守】
 ・主人公「${story.protagonist.name}」の未入力の発言・行動・移動・意思決定は絶対に発生させないこと。
-・登場する各NPCは「プレイヤーの顔色や指示を待つだけ」にせず、それぞれの個性・価値観・目的・その場の都合から自発的に動く（ただし本当に指示待ち／顔色伺いが性格・立場のキャラはその通り描く）。必ず writer_brief.npc_initiatives にキャラごとの具体的な表向き行動・態度を記し、JSONのみを出力してください。`;
+・登場する各NPCは「プレイヤーの顔色や指示を待つだけ」にせず、それぞれの個性・価値観・目的・その場の都合から自発的に動く（ただし本当に指示待ち／顔色伺いが性格・立場のキャラはその通り描く）。必ず writer_brief.npc_initiatives にキャラごとの具体的な表向き行動・態度を記すこと。
+・time_advance・observed_status_update（特に summary）・変化のあった character_updates は、大きな出来事がなくても毎ターン必ず最新状況へ更新して出力し、JSONのみを返してください。`;
 
   return [
     { role: 'system', content: systemContent },

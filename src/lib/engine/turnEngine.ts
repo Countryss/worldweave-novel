@@ -93,6 +93,13 @@ async function callStep1WithRetry<T>(
 
     totalUsage = addUsage(totalUsage, res.usage);
 
+    if (res.finishReason === 'length' && attempt === 0) {
+      lastError = new Error(
+        '出力が最大トークン数（Max Tokens）で途中切断されました。thinking_summary 等をさらに簡潔にし、全項目を最後までJSONで出力してください。'
+      );
+      continue;
+    }
+
     try {
       const parsed = parseAndValidateJson(res.content, schema);
       return {

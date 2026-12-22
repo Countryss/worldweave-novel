@@ -25,6 +25,7 @@ export interface OpenRouterResponse {
   content: string;
   model: string;
   provider?: string;
+  finishReason?: string;
   usage: TokenUsage;
 }
 
@@ -158,6 +159,7 @@ export async function callOpenRouter(
     content,
     model: usedModel,
     provider: data?.provider ? String(data.provider) : undefined,
+    finishReason: finishReason || undefined,
     usage: {
       promptTokens,
       completionTokens,

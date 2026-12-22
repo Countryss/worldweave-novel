@@ -454,3 +454,30 @@ describe('default safety flags', () => {
   });
 });
 
+describe('step1OutputSchema alias normalization', () => {
+  it('normalizes aliased keys so status updates are not silently dropped', () => {
+    const parsed = step1OutputSchema.parse({
+      world_time: '04/12 19:10',
+      observed_status: {
+        location: '港の桟橋',
+        description: '山田と別れ、夜の桟橋に着いた。',
+        activeNpcs: ['リリア'],
+      },
+      characters: [
+        {
+          name: 'リリア',
+          gender: 'female',
+          observed_state: '海を見つめている',
+        },
+      ],
+    });
+
+    expect(parsed.time_advance.new_world_time).toBe('04/12 19:10');
+    expect(parsed.observed_status_update.current_location).toBe('港の桟橋');
+    expect(parsed.observed_status_update.summary).toBe('山田と別れ、夜の桟橋に着いた。');
+    expect(parsed.observed_status_update.active_npcs).toEqual(['リリア']);
+    expect(parsed.character_updates[0].name).toBe('リリア');
+  });
+});
+
+

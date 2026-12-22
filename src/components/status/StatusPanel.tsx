@@ -117,6 +117,10 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
     }
   };
 
+  const lastStatusUpdatedTurn = [...activeStory.messages]
+    .reverse()
+    .find((m) => m.role === 'assistant' && m.stateDelta?.observedStatus)?.turnNumber;
+
   const state = activeStory.currentState;
   const protagonistGender = activeStory.protagonist.gender;
 
@@ -244,7 +248,12 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
               <p className="text-xs text-slate-300/95 leading-relaxed pt-1 border-t border-slate-800/70">
                 {state.observedStatus.summary}
               </p>
-              <div className="pt-1 flex justify-end">
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-500">
+                  {lastStatusUpdatedTurn !== undefined
+                    ? `状況更新: T${lastStatusUpdatedTurn}時点`
+                    : '状況更新: 初期状態'}
+                </span>
                 <button
                   type="button"
                   onClick={handleSaveCurrentWorldAsTemplate}
