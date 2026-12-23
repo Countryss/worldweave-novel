@@ -29,19 +29,30 @@ interface StatusPanelProps {
 type TabKey = 'status' | 'lore' | 'god';
 
 export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
-  const { activeStory, phase, updateCurrentWorldState, resyncStatusFromProse } = useStoryStore();
+  const { activeStory, phase, resyncingStatus, updateCurrentWorldState, resyncStatusFromProse } =
+    useStoryStore();
   const { settings, saveWorldTemplate, saveUserTemplate } = useSettingsStore();
   const [tab, setTab] = useState<TabKey>('status');
   const [newLoreText, setNewLoreText] = useState('');
   const [newLoreCat, setNewLoreCat] = useState('世界設定');
   const [eventFilter, setEventFilter] = useState<'all' | 'public' | 'hidden'>('all');
-  const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    tone: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
   const [optimizingLore, setOptimizingLore] = useState(false);
-  const [resyncingStatus, setResyncingStatus] = useState(false);
 
-  const showToast = (msg: string) => {
-    setSaveToast(msg);
-    setTimeout(() => setSaveToast(null), 3000);
+  const showNotice = (
+    text: string,
+    tone: 'success' | 'warning' | 'error' = 'success',
+    autoHideMs = tone === 'success' ? 5000 : 0
+  ) => {
+    setNotice({ tone, text });
+    if (autoHideMs > 0) {
+      setTimeout(() => {
+        setNotice((cur) => (cur?.text === text ? null : cur));
+      }, autoHideMs);
+    }
   };
 
   if (!activeStory) {
@@ -69,7 +80,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
       notes: activeStory.protagonist.notes,
       updatedAt: Date.now(),
     });
-    showToast(`ユーザー設定テンプレ「${name.trim()}」を保存しました`);
+    showNotice(`ユーザー設定テンプレ「${name.trim()}」を保存しました`);
   };
 
   const handleSaveCurrentWorldAsTemplate = () => {
@@ -87,7 +98,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
       loreLines: activeStory.currentState.worldLore.map((l) => l.content),
       updatedAt: Date.now(),
     });
-    showToast(`世界観テンプレ「${name.trim()}」を保存しました`);
+    showNotice(`世界観テンプレ「${name.trim()}」を保存しました`);
   };
 
   const handleOptimizeCurrentLore = async () => {
@@ -111,9 +122,9 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
         }));
         return s;
       });
-      showToast(`Step 1 AIで最適化しました: ${res.changeNote}`);
+      showNotice(`Step 1 AIで最適化しました: ${res.changeNote}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '最適化に失敗しました');
+      showNotice(err instanceof Error ? err.message : '最適化に失敗しました', 'error');
     } finally {
       setOptimizingLore(false);
     }
@@ -121,16 +132,27 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
 
   const handleResyncStatus = async () => {
     if (resyncingStatus || phase !== 'idle') return;
-    setResyncingStatus(true);
+    setNotice(null);
+    if (tab !== 'status') setTab('status');
     try {
-      await resyncStatusFromProse();
-      showToast('直近の小説本文から状況・人物状態を最新化しました');
+      const { changedFields } = await resyncStatusFromProse();
+      if (changedFields.length > 0) {
+        showNotice(`最新化完了（更新: ${changedFields.join('・')}）`, 'success', 6000);
+      } else {
+        showNotice(
+          '直近の本文を解析しましたが、現在の状況ウィンドウからの変化は検出されませんでした。',
+          'warning'
+        );
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '状況の再同期に失敗しました');
-    } finally {
-      setResyncingStatus(false);
+      showNotice(
+        `状況の最新化に失敗: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
     }
   };
+
+  const hasNonSystemMessages = activeStory.messages.some((m) => m.role !== 'system');
 
   const lastStatusUpdatedTurn = [...activeStory.messages]
     .reverse()
@@ -192,7 +214,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
             状況ウィンドウ
           </span>
           <div className="flex items-center gap-1">
-            {activeStory.messages.length > 0 && (
+            {hasNonSystemMessages && (
               <button
                 type="button"
                 onClick={() => void handleResyncStatus()}
@@ -201,7 +223,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
                 title="直近の小説本文を読み直して状況・人物ステータスを最新化"
               >
                 <RefreshCw className={`w-3 h-3 ${resyncingStatus ? 'animate-spin' : ''}`} />
-                最新化
+                {resyncingStatus ? '解析中...' : '最新化'}
               </button>
             )}
             {onCloseMobile && (
@@ -250,16 +272,39 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
             </button>
           )}
         </div>
+
+        {resyncingStatus && (
+          <div className="rounded-lg bg-indigo-950/70 border border-indigo-500/40 px-2.5 py-2 text-[11px] text-indigo-200 flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>直近の小説本文から状況を解析・最新化しています...</span>
+          </div>
+        )}
+
+        {notice && !resyncingStatus && (
+          <div
+            className={`rounded-lg px-2.5 py-2 text-[11px] font-medium flex items-start justify-between gap-2 border ${
+              notice.tone === 'error'
+                ? 'bg-rose-950/80 border-rose-500/50 text-rose-200'
+                : notice.tone === 'warning'
+                  ? 'bg-amber-950/75 border-amber-500/45 text-amber-200'
+                  : 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+            }`}
+          >
+            <span className="leading-snug break-words">{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="opacity-70 hover:opacity-100 shrink-0 mt-0.5"
+              title="閉じる"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-        {saveToast && (
-          <div className="rounded-lg bg-emerald-950/70 border border-emerald-500/40 px-3 py-2 text-[11px] text-emerald-200 font-medium">
-            {saveToast}
-          </div>
-        )}
-
         {/* TAB 1: Observed Status & Characters (Fog of War Surface) */}
         {effectiveTab === 'status' && (
           <>

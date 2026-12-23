@@ -9,15 +9,67 @@ function normalizeGender(val: unknown): 'male' | 'female' | 'other' | undefined 
   return 'other';
 }
 
-function nullToUndefined<T>(val: T | null | undefined): T | undefined {
-  return val === null ? undefined : val;
+function toOptionalNonEmptyString(val: unknown): string | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (Array.isArray(val)) {
+    const joined = val.map((v) => String(v ?? '').trim()).filter(Boolean).join('、');
+    return joined || undefined;
+  }
+  if (typeof val === 'object') return undefined;
+  const s = String(val).trim();
+  return s ? s : undefined;
+}
+
+function parseAffinity(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.max(-100, Math.min(100, Math.round(val)));
+  }
+  const match = String(val).match(/[+-]?\d+/);
+  if (!match) return undefined;
+  const num = Number(match[0]);
+  if (!Number.isFinite(num)) return undefined;
+  return Math.max(-100, Math.min(100, Math.round(num)));
+}
+
+function normalizeSkillsList(val: unknown): Array<{ name: string; level: number }> | undefined {
+  if (val === undefined || val === null) return undefined;
+  const items: unknown[] =
+    typeof val === 'string'
+      ? val.split(/[,、\n]/).map((s) => s.trim()).filter(Boolean)
+      : Array.isArray(val)
+        ? val
+        : [];
+  const normalized: Array<{ name: string; level: number }> = [];
+  for (const item of items) {
+    if (typeof item === 'string') {
+      const m = item.match(/^(.+?)(?:[:：]|\s*Lv\.?\s*)(\d+)$/i);
+      const name = (m ? m[1] : item).trim();
+      const lv = m ? Number(m[2]) : 50;
+      if (name) {
+        normalized.push({ name, level: Math.max(1, Math.min(100, Number.isFinite(lv) ? lv : 50)) });
+      }
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const o = item as Record<string, unknown>;
+      const name = toOptionalNonEmptyString(o.name ?? o.skill);
+      if (!name) continue;
+      const rawLv = Number(o.level ?? o.lv ?? 50);
+      const level = Number.isFinite(rawLv) ? Math.max(1, Math.min(100, Math.round(rawLv))) : 50;
+      normalized.push({ name, level });
+    }
+  }
+  return normalized.length > 0 ? normalized : undefined;
 }
 
 function toStringArray(val: unknown): string[] | undefined {
   if (val === undefined || val === null) return undefined;
   if (typeof val === 'string') {
     const trimmed = val.trim();
-    return trimmed ? [trimmed] : [];
+    if (!trimmed || /^(なし|無し|none|null)$/i.test(trimmed)) return [];
+    return trimmed
+      .split(/[、,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
   }
   if (!Array.isArray(val)) return undefined;
   return val
@@ -28,35 +80,34 @@ function toStringArray(val: unknown): string[] | undefined {
       }
       return String(item ?? '').trim();
     })
-    .filter(Boolean);
+    .filter((s) => Boolean(s) && !/^(なし|無し|none|null)$/i.test(s));
 }
 
-const skillSchema = z.preprocess(
-  (val) => {
-    if (typeof val === 'string') {
-      const [name, lv] = val.split(/[:：]/);
-      return { name: (name ?? '').trim(), level: Number(lv) || 50 };
-    }
-    return val;
-  },
-  z.object({
-    name: z.string().min(1),
-    level: z.coerce.number().min(1).max(100).catch(50),
-  })
-);
+const skillSchema = z.object({
+  name: z.string().min(1),
+  level: z.coerce.number().min(1).max(100).catch(50),
+});
 
 const causalityUpdateSchema = z.preprocess(
   (val) => {
     if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
     const obj = val as Record<string, unknown>;
+    const rawAction = String(obj.action ?? 'upsert').trim().toLowerCase();
+    const action =
+      rawAction === 'resolve' || rawAction === 'expire' || rawAction === 'delete'
+        ? rawAction
+        : 'upsert';
+    const id = toOptionalNonEmptyString(obj.id) ?? `c_${Date.now().toString(36)}`;
     return {
-      id: obj.id ?? `c_${Date.now().toString(36)}`,
-      action: obj.action ?? 'upsert',
-      cause: nullToUndefined(obj.cause) ?? '',
-      current_state: nullToUndefined(obj.current_state ?? obj.currentState) ?? '',
-      potential_outcome: nullToUndefined(obj.potential_outcome ?? obj.potentialOutcome) ?? '',
-      trigger_condition: nullToUndefined(obj.trigger_condition ?? obj.triggerCondition) ?? '',
-      status: nullToUndefined(obj.status),
+      id,
+      action,
+      cause: toOptionalNonEmptyString(obj.cause) ?? '',
+      current_state: toOptionalNonEmptyString(obj.current_state ?? obj.currentState) ?? '',
+      potential_outcome:
+        toOptionalNonEmptyString(obj.potential_outcome ?? obj.potentialOutcome) ?? '',
+      trigger_condition:
+        toOptionalNonEmptyString(obj.trigger_condition ?? obj.triggerCondition) ?? '',
+      status: toOptionalNonEmptyString(obj.status),
     };
   },
   z.object({
@@ -66,7 +117,7 @@ const causalityUpdateSchema = z.preprocess(
     current_state: z.string().optional().default(''),
     potential_outcome: z.string().optional().default(''),
     trigger_condition: z.string().optional().default(''),
-    status: z.enum(['active', 'triggered', 'resolved', 'expired']).optional(),
+    status: z.enum(['active', 'triggered', 'resolved', 'expired']).optional().catch(undefined),
   })
 );
 
@@ -74,32 +125,34 @@ const characterUpdateSchema = z.preprocess(
   (val) => {
     if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
     const obj = val as Record<string, unknown>;
-    const rawAffinity = obj.affinity;
-    const affinity =
-      rawAffinity === null || rawAffinity === undefined || rawAffinity === ''
-        ? undefined
-        : rawAffinity;
     return {
       name: String(obj.name ?? '').trim(),
       gender: normalizeGender(obj.gender),
-      skills: Array.isArray(obj.skills) ? obj.skills : undefined,
-      affinity,
-      affinity_label: nullToUndefined(obj.affinity_label ?? obj.affinityLabel),
-      location: nullToUndefined(obj.location),
-      observed_location: nullToUndefined(obj.observed_location ?? obj.observedLocation),
-      values: nullToUndefined(obj.values),
-      goals: nullToUndefined(obj.goals),
-      speech_style: nullToUndefined(obj.speech_style ?? obj.speechStyle),
-      observed_state: nullToUndefined(obj.observed_state ?? obj.observedState ?? obj.state),
-      hidden_state: nullToUndefined(obj.hidden_state ?? obj.hiddenState),
-      met: typeof obj.met === 'boolean' ? obj.met : undefined,
+      skills: normalizeSkillsList(obj.skills),
+      affinity: parseAffinity(obj.affinity),
+      affinity_label: toOptionalNonEmptyString(obj.affinity_label ?? obj.affinityLabel),
+      location: toOptionalNonEmptyString(obj.location),
+      observed_location: toOptionalNonEmptyString(obj.observed_location ?? obj.observedLocation),
+      values: toOptionalNonEmptyString(obj.values),
+      goals: toOptionalNonEmptyString(obj.goals),
+      speech_style: toOptionalNonEmptyString(obj.speech_style ?? obj.speechStyle),
+      observed_state: toOptionalNonEmptyString(
+        obj.observed_state ?? obj.observedState ?? obj.state ?? obj.status
+      ),
+      hidden_state: toOptionalNonEmptyString(obj.hidden_state ?? obj.hiddenState),
+      met:
+        typeof obj.met === 'boolean'
+          ? obj.met
+          : typeof obj.met === 'string'
+            ? obj.met.toLowerCase() === 'true'
+            : undefined,
     };
   },
   z.object({
     name: z.string().min(1),
     gender: z.enum(['male', 'female', 'other']).optional(),
     skills: z.array(skillSchema).optional(),
-    affinity: z.coerce.number().min(-100).max(100).optional(),
+    affinity: z.number().min(-100).max(100).optional(),
     affinity_label: z.string().optional(),
     location: z.string().optional(),
     observed_location: z.string().optional(),
@@ -131,10 +184,10 @@ const observedStatusUpdateSchema = z.preprocess(
     if (typeof val !== 'object' || Array.isArray(val)) return {};
     const obj = val as Record<string, unknown>;
     return {
-      current_location: nullToUndefined(
+      current_location: toOptionalNonEmptyString(
         obj.current_location ?? obj.currentLocation ?? obj.location
       ),
-      summary: nullToUndefined(
+      summary: toOptionalNonEmptyString(
         obj.summary ?? obj.status_summary ?? obj.statusSummary ?? obj.description ?? obj.situation
       ),
       active_npcs: toStringArray(obj.active_npcs ?? obj.activeNpcs ?? obj.npcs),
@@ -154,10 +207,17 @@ function unwrapPossibleContainer(val: unknown): Record<string, unknown> | null {
     'observed_status_update',
     'observedStatusUpdate',
     'observed_status',
+    'observedStatus',
     'writer_brief',
     'writerBrief',
     'time_advance',
+    'timeAdvance',
+    'world_time',
+    'new_world_time',
+    'current_location',
+    'summary',
     'character_updates',
+    'characterUpdates',
   ];
   if (knownKeys.some((k) => k in obj)) return obj;
 
@@ -170,45 +230,136 @@ function unwrapPossibleContainer(val: unknown): Record<string, unknown> | null {
   return obj;
 }
 
+function normalizeLoreAdditions(val: unknown): Array<string | { category: string; content: string; keywords: string[] }> | undefined {
+  if (!Array.isArray(val)) return undefined;
+  const out: Array<string | { category: string; content: string; keywords: string[] }> = [];
+  for (const item of val) {
+    if (typeof item === 'string') {
+      const s = item.trim();
+      if (s) out.push(s);
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const o = item as Record<string, unknown>;
+      const content = toOptionalNonEmptyString(o.content ?? o.text ?? o.description ?? o.rule);
+      if (!content) continue;
+      out.push({
+        category: toOptionalNonEmptyString(o.category) ?? '世界設定',
+        content,
+        keywords: toStringArray(o.keywords) ?? [],
+      });
+    }
+  }
+  return out;
+}
+
 function normalizeStep1Root(val: unknown): unknown {
   const obj = unwrapPossibleContainer(val);
   if (!obj) return val;
 
   const rawTime = obj.time_advance ?? obj.timeAdvance;
+  const topTime = toOptionalNonEmptyString(
+    obj.new_world_time ?? obj.newWorldTime ?? obj.world_time ?? obj.worldTime ?? obj.time
+  );
   const timeAdvance =
     typeof rawTime === 'string'
-      ? { new_world_time: rawTime, elapsed_reason: '' }
+      ? { new_world_time: rawTime.trim(), elapsed_reason: '' }
       : rawTime && typeof rawTime === 'object' && !Array.isArray(rawTime)
         ? {
             new_world_time:
-              nullToUndefined(
+              toOptionalNonEmptyString(
                 (rawTime as Record<string, unknown>).new_world_time ??
                   (rawTime as Record<string, unknown>).newWorldTime ??
-                  (rawTime as Record<string, unknown>).world_time
-              ) ?? '',
+                  (rawTime as Record<string, unknown>).world_time ??
+                  (rawTime as Record<string, unknown>).time
+              ) ??
+              topTime ??
+              '',
             elapsed_reason:
-              nullToUndefined(
+              toOptionalNonEmptyString(
                 (rawTime as Record<string, unknown>).elapsed_reason ??
                   (rawTime as Record<string, unknown>).elapsedReason
               ) ?? '',
           }
-        : typeof obj.new_world_time === 'string' || typeof obj.world_time === 'string'
-          ? {
-              new_world_time: (obj.new_world_time ?? obj.world_time) as string,
-              elapsed_reason: '',
-            }
+        : topTime
+          ? { new_world_time: topTime, elapsed_reason: '' }
           : undefined;
+
+  // Support both nested observed_status_update AND flat top-level location/summary/active_npcs
+  const rawOsu =
+    obj.observed_status_update ??
+    obj.observedStatusUpdate ??
+    obj.observed_status ??
+    obj.observedStatus ??
+    obj.status_update ??
+    obj.statusUpdate;
+  let mergedOsu: unknown = rawOsu;
+  const topLoc = toOptionalNonEmptyString(
+    obj.current_location ?? obj.currentLocation ?? obj.location
+  );
+  const topSummary = toOptionalNonEmptyString(
+    obj.summary ?? obj.status_summary ?? obj.statusSummary ?? obj.situation
+  );
+  const topActiveNpcs = toStringArray(obj.active_npcs ?? obj.activeNpcs ?? obj.npcs);
+
+  if (rawOsu === undefined || rawOsu === null) {
+    if (topLoc !== undefined || topSummary !== undefined || topActiveNpcs !== undefined) {
+      mergedOsu = {
+        ...(topLoc !== undefined ? { current_location: topLoc } : {}),
+        ...(topSummary !== undefined ? { summary: topSummary } : {}),
+        ...(topActiveNpcs !== undefined ? { active_npcs: topActiveNpcs } : {}),
+      };
+    }
+  } else if (typeof rawOsu === 'object' && !Array.isArray(rawOsu)) {
+    const osuObj = rawOsu as Record<string, unknown>;
+    mergedOsu = {
+      ...osuObj,
+      ...(osuObj.current_location === undefined &&
+      osuObj.currentLocation === undefined &&
+      osuObj.location === undefined &&
+      topLoc !== undefined
+        ? { current_location: topLoc }
+        : {}),
+      ...(osuObj.summary === undefined &&
+      osuObj.status_summary === undefined &&
+      osuObj.statusSummary === undefined &&
+      osuObj.description === undefined &&
+      osuObj.situation === undefined &&
+      topSummary !== undefined
+        ? { summary: topSummary }
+        : {}),
+      ...(osuObj.active_npcs === undefined &&
+      osuObj.activeNpcs === undefined &&
+      osuObj.npcs === undefined &&
+      topActiveNpcs !== undefined
+        ? { active_npcs: topActiveNpcs }
+        : {}),
+    };
+  }
 
   const rawCharUpdates = obj.character_updates ?? obj.characterUpdates ?? obj.characters;
   const filteredCharUpdates = Array.isArray(rawCharUpdates)
     ? rawCharUpdates.filter(
-        (c) => c && typeof c === 'object' && String((c as Record<string, unknown>).name ?? '').trim().length > 0
+        (c) =>
+          c &&
+          typeof c === 'object' &&
+          !Array.isArray(c) &&
+          String((c as Record<string, unknown>).name ?? '').trim().length > 0
       )
     : undefined;
 
   const rawEvents = obj.true_event_log_additions ?? obj.trueEventLogAdditions ?? obj.events;
   const normalizedEvents = Array.isArray(rawEvents)
-    ? rawEvents.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).filter(Boolean)
+    ? rawEvents
+        .map((e) => (typeof e === 'string' ? e.trim() : JSON.stringify(e)))
+        .filter(Boolean)
+    : undefined;
+
+  const normalizedLore = normalizeLoreAdditions(
+    obj.world_lore_additions ?? obj.worldLoreAdditions
+  );
+
+  const rawCausality = obj.causality_updates ?? obj.causalityUpdates;
+  const filteredCausality = Array.isArray(rawCausality)
+    ? rawCausality.filter((c) => c && typeof c === 'object' && !Array.isArray(c))
     : undefined;
 
   const rawBrief = obj.writer_brief ?? obj.writerBrief;
@@ -216,7 +367,7 @@ function normalizeStep1Root(val: unknown): unknown {
     rawBrief && typeof rawBrief === 'object' && !Array.isArray(rawBrief)
       ? {
           scene_goal:
-            nullToUndefined(
+            toOptionalNonEmptyString(
               (rawBrief as Record<string, unknown>).scene_goal ??
                 (rawBrief as Record<string, unknown>).sceneGoal
             ) ?? '現在の状況に沿って自然に物語を進める',
@@ -231,7 +382,7 @@ function normalizeStep1Root(val: unknown): unknown {
                 (rawBrief as Record<string, unknown>).forbiddenLeaks
             ) ?? [],
           tone_and_pacing:
-            nullToUndefined(
+            toOptionalNonEmptyString(
               (rawBrief as Record<string, unknown>).tone_and_pacing ??
                 (rawBrief as Record<string, unknown>).toneAndPacing
             ) ?? '現実的で没入感のある描写',
@@ -250,23 +401,13 @@ function normalizeStep1Root(val: unknown): unknown {
 
   return {
     ...obj,
-    thinking_summary: nullToUndefined(obj.thinking_summary ?? obj.thinkingSummary) ?? '',
+    thinking_summary: toOptionalNonEmptyString(obj.thinking_summary ?? obj.thinkingSummary) ?? '',
     ...(timeAdvance !== undefined ? { time_advance: timeAdvance } : {}),
-    observed_status_update:
-      obj.observed_status_update ??
-      obj.observedStatusUpdate ??
-      obj.observed_status ??
-      obj.observedStatus ??
-      obj.status_update ??
-      obj.statusUpdate,
+    observed_status_update: mergedOsu,
     ...(filteredCharUpdates !== undefined ? { character_updates: filteredCharUpdates } : {}),
     ...(normalizedEvents !== undefined ? { true_event_log_additions: normalizedEvents } : {}),
-    ...(Array.isArray(obj.world_lore_additions)
-      ? { world_lore_additions: obj.world_lore_additions }
-      : {}),
-    ...(Array.isArray(obj.causality_updates)
-      ? { causality_updates: obj.causality_updates }
-      : {}),
+    ...(normalizedLore !== undefined ? { world_lore_additions: normalizedLore } : {}),
+    ...(filteredCausality !== undefined ? { causality_updates: filteredCausality } : {}),
     ...(normalizedBrief !== undefined ? { writer_brief: normalizedBrief } : {}),
   };
 }

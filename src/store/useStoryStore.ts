@@ -38,6 +38,7 @@ interface StoryStoreState {
   loading: boolean;
   phase: TurnPhase;
   phaseDetail: string;
+  resyncingStatus: boolean;
   streamingText: string;
   lastError: string | null;
   refusalDetected: boolean;
@@ -57,7 +58,7 @@ interface StoryStoreState {
   rewindToMessage: (messageId: string) => Promise<void>;
   branchFromMessage: (messageId: string, newTitle?: string) => Promise<void>;
   updateCurrentWorldState: (updater: (state: WorldState) => WorldState) => Promise<void>;
-  resyncStatusFromProse: () => Promise<void>;
+  resyncStatusFromProse: () => Promise<{ changedFields: string[] }>;
   stopGeneration: () => void;
   clearError: () => void;
   triggerGistSync: (forcePushIds?: Set<string>) => Promise<void>;
@@ -81,6 +82,7 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
   loading: true,
   phase: 'idle',
   phaseDetail: '',
+  resyncingStatus: false,
   streamingText: '',
   lastError: null,
   refusalDetected: false,
@@ -461,7 +463,12 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
 
   resyncStatusFromProse: async () => {
     const story = get().activeStory;
-    if (!story) return;
+    if (!story) {
+      throw new Error('対象の物語が選択されていません。');
+    }
+    if (get().resyncingStatus || get().phase !== 'idle') {
+      throw new Error('別の処理が実行中です。完了してから再度お試しください。');
+    }
 
     const settingsStore = useSettingsStore.getState();
     const { settings, quotaInfo } = settingsStore;
@@ -472,43 +479,54 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
       );
     }
 
-    const res = await syncStatusFromRecentProse(story, settings);
-    if (isFreeModelId(settings.step1.model)) {
-      settingsStore.recordFreeRequestsUsed(1);
-    }
-    void settingsStore.refreshQuota();
+    set({ resyncingStatus: true });
+    try {
+      const res = await syncStatusFromRecentProse(story, settings);
+      if (isFreeModelId(settings.step1.model)) {
+        settingsStore.recordFreeRequestsUsed(1);
+      }
+      void settingsStore.refreshQuota();
 
-    const nextMessages = [...story.messages];
-    if (nextMessages.length > 0) {
-      const lastIdx = nextMessages.length - 1;
-      nextMessages[lastIdx] = {
-        ...nextMessages[lastIdx],
-        checkpoint: cloneWorldState(res.nextState),
-        stateDelta: {
-          ...(nextMessages[lastIdx].stateDelta ?? {}),
-          observedStatus: structuredClone(res.nextState.observedStatus),
+      const latestStory = get().activeStory?.id === story.id ? get().activeStory! : story;
+      const nextMessages = [...latestStory.messages];
+      if (nextMessages.length > 0) {
+        const lastIdx = nextMessages.length - 1;
+        nextMessages[lastIdx] = {
+          ...nextMessages[lastIdx],
+          checkpoint: cloneWorldState(res.nextState),
+          stateDelta: {
+            ...(nextMessages[lastIdx].stateDelta ?? {}),
+            observedStatus: structuredClone(res.nextState.observedStatus),
+          },
+        };
+      }
+
+      const updatedStory: Story = {
+        ...latestStory,
+        currentState: res.nextState,
+        messages: nextMessages,
+        totalUsage: {
+          promptTokens: latestStory.totalUsage.promptTokens + res.usage.promptTokens,
+          completionTokens: latestStory.totalUsage.completionTokens + res.usage.completionTokens,
+          totalTokens: latestStory.totalUsage.totalTokens + res.usage.totalTokens,
+          estimatedCostUsd: latestStory.totalUsage.estimatedCostUsd + res.usage.estimatedCostUsd,
         },
+        updatedAt: Date.now(),
+        revision: latestStory.revision + 1,
       };
+
+      await saveStory(updatedStory);
+      const summaries = await listStorySummaries();
+      if (get().activeStory?.id === updatedStory.id) {
+        set({ activeStory: updatedStory, summaries });
+      } else {
+        set({ summaries });
+      }
+      scheduleAutoSync(() => get().triggerGistSync());
+      return { changedFields: res.changedFields };
+    } finally {
+      set({ resyncingStatus: false });
     }
-
-    const updatedStory: Story = {
-      ...story,
-      currentState: res.nextState,
-      messages: nextMessages,
-      totalUsage: {
-        promptTokens: story.totalUsage.promptTokens + res.usage.promptTokens,
-        completionTokens: story.totalUsage.completionTokens + res.usage.completionTokens,
-        totalTokens: story.totalUsage.totalTokens + res.usage.totalTokens,
-        estimatedCostUsd: story.totalUsage.estimatedCostUsd + res.usage.estimatedCostUsd,
-      },
-      updatedAt: Date.now(),
-      revision: story.revision + 1,
-    };
-
-    await saveStory(updatedStory);
-    const summaries = await listStorySummaries();
-    set({ activeStory: updatedStory, summaries });
-    scheduleAutoSync(() => get().triggerGistSync());
   },
 
   stopGeneration: () => {

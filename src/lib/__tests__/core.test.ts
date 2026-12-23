@@ -572,7 +572,80 @@ describe('status update resilience & fallback synthesis', () => {
     expect(nextState.observedStatus.summary).not.toContain('密輸組織');
     expect(delta.observedStatus?.summary).toContain('港の倉庫修理の依頼話を聞いた');
   });
+
+  it('extracts JSON after leaked Gemma thought blocks and parses flat resync keys, string skills, and annotated affinity', () => {
+    const raw = `<|thought|>まず{仮の思考メモ}を確認して本文から抽出する<|end_thought|>
+{
+  "world_time": "04/12 19:30",
+  "current_location": "港の倉庫",
+  "summary": "雨の中、港の倉庫へ到着し、エリスと合流して扉の鍵を調べている。",
+  "active_npcs": ["主人公", "エリス"],
+  "character_updates": [
+    {
+      "name": "主人公",
+      "observed_state": "鍵を調べている"
+    },
+    {
+      "name": "エリス",
+      "gender": "女性",
+      "skills": "剣術:75, 隠密:60",
+      "affinity": "+25（信頼）",
+      "observed_state": "周囲を警戒しながら松明を掲げている",
+      "observed_location": ""
+    }
+  ]
+}`;
+
+    const parsed = parseAndValidateJson(raw, step1OutputSchema);
+    expect(parsed.data.time_advance.new_world_time).toBe('04/12 19:30');
+    expect(parsed.data.observed_status_update.current_location).toBe('港の倉庫');
+    expect(parsed.data.observed_status_update.summary).toContain('エリスと合流');
+    const erisUpdate = parsed.data.character_updates.find((c) => c.name === 'エリス');
+    expect(erisUpdate?.affinity).toBe(25);
+    expect(erisUpdate?.skills).toEqual([
+      { name: '剣術', level: 75 },
+      { name: '隠密', level: 60 },
+    ]);
+
+    const base = createBaseWorldState();
+    base.characters.push({
+      id: 'char_eris',
+      name: 'エリス・ヴァレン',
+      gender: 'female',
+      skills: [{ name: '剣術', level: 70 }],
+      affinity: 10,
+      affinityLabel: '同行者',
+      location: '黒猫亭',
+      observedLocation: '黒猫亭',
+      values: '義理堅い',
+      goals: '倉庫を調べる',
+      speechStyle: '丁寧',
+      observedState: '待機中',
+      hiddenState: '',
+      met: false,
+      lastSeenTurn: 1,
+    });
+
+    const { nextState } = applyStep1Update(base, parsed.data, 'male', 3, {
+      protagonistName: '主人公',
+      markUpdatedCharsMet: true,
+    });
+
+    // Protagonist excluded from NPCs and activeNpcs
+    expect(nextState.characters.some((c) => c.name === '主人公')).toBe(false);
+    expect(nextState.observedStatus.activeNpcs).toEqual(['エリス']);
+
+    // Partial name matched existing character without creating duplicate, and met became true
+    const erisChars = nextState.characters.filter((c) => c.name.includes('エリス'));
+    expect(erisChars).toHaveLength(1);
+    expect(erisChars[0].id).toBe('char_eris');
+    expect(erisChars[0].met).toBe(true);
+    expect(erisChars[0].affinity).toBe(25);
+    expect(erisChars[0].observedLocation).toBe('黒猫亭'); // empty string did not wipe existing location
+    expect(erisChars[0].observedState).toBe('周囲を警戒しながら松明を掲げている');
+  });
 });
+
 
 
 

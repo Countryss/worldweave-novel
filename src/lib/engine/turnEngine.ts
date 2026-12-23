@@ -52,6 +52,30 @@ function genMsgId(): string {
   return `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function appendCorrectionToMessages(
+  messages: ChatMessage[],
+  correctionNote: string
+): ChatMessage[] {
+  // Never append a second consecutive "user" message — Gemma chat templates reject [system, user, user].
+  const cloned = messages.map((m) => ({ ...m }));
+  for (let i = cloned.length - 1; i >= 0; i--) {
+    if (cloned[i].role === 'user') {
+      cloned[i].content = `${cloned[i].content}\n\n【再試行時の重要指示】\n${correctionNote}`;
+      return cloned;
+    }
+  }
+  return [...cloned, { role: 'user', content: correctionNote }];
+}
+
+function isNonRetryableApiError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/AbortError|aborted/i.test(msg)) return true;
+  if (/HTTP (401|402|403|429)\b/.test(msg)) return true;
+  if (/APIキーが設定されていません/.test(msg)) return true;
+  return false;
+}
+
 async function callStep1WithRetry<T>(
   messages: ChatMessage[],
   config: StepConfig,
@@ -68,20 +92,19 @@ async function callStep1WithRetry<T>(
 }> {
   let totalUsage = zeroUsage();
   let lastError: unknown;
+  // Gemma 4 on vLLM/xgrammar endpoints has known runaway-whitespace / empty-output bugs with json_object.
+  const isGemma4 = /gemma-4/i.test(config.model);
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const attemptMessages: ChatMessage[] =
       attempt === 0
         ? messages
-        : [
-            ...messages,
-            {
-              role: 'user',
-              content: `前回の出力はJSONパースに失敗しました（エラー: ${
-                lastError instanceof Error ? lastError.message : String(lastError)
-              }）。解説やコードフェンスを省き、有効なJSONオブジェクトのみを返してください。`,
-            },
-          ];
+        : appendCorrectionToMessages(
+            messages,
+            `前回の出力は解析に失敗しました（原因: ${
+              lastError instanceof Error ? lastError.message : String(lastError)
+            }）。思考を簡潔にし、解説やコードフェンスを省いて、有効なJSONオブジェクト1つだけを最後まで出力してください。`
+          );
 
     let res;
     try {
@@ -89,17 +112,16 @@ async function callStep1WithRetry<T>(
         apiKey: settings.openRouterApiKey,
         model: config.model,
         messages: attemptMessages,
-        temperature: attempt === 0 ? config.temperature : Math.min(0.3, config.temperature),
-        maxTokens: config.maxTokens,
+        temperature: attempt === 0 ? config.temperature : Math.min(0.25, config.temperature),
+        maxTokens: attempt === 0 ? config.maxTokens : Math.max(config.maxTokens, 3200),
         provider: config.provider,
-        jsonMode: attempt === 0,
+        jsonMode: attempt === 0 && !isGemma4,
         stream: false,
         signal,
         customPresets: settings.customPresets,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (attempt === 0 && /response_format|json_object/i.test(msg)) {
+      if (attempt === 0 && !isNonRetryableApiError(err)) {
         lastError = err;
         continue;
       }
@@ -110,7 +132,7 @@ async function callStep1WithRetry<T>(
 
     if (res.finishReason === 'length' && attempt === 0) {
       lastError = new Error(
-        '出力が最大トークン数（Max Tokens）で途中切断されました。thinking_summary 等をさらに簡潔にし、全項目を最後までJSONで出力してください。'
+        '出力が最大トークン数（Max Tokens）で途中切断されました。各項目を簡潔にし、最後まで有効なJSONを閉じて出力してください。'
       );
       continue;
     }
@@ -239,7 +261,8 @@ export async function executeTurn(
     story.currentState,
     step1Res.data,
     story.protagonist.gender,
-    nextTurnNumber
+    nextTurnNumber,
+    { protagonistName: story.protagonist.name }
   );
 
   // Build temporary story view with updated state (and user message) for Step 2
@@ -380,6 +403,46 @@ export async function rerollStep2Only(
   };
 }
 
+function summarizeWorldStateChanges(prev: WorldState, next: WorldState): string[] {
+  const changes: string[] = [];
+  if (prev.worldTime.trim() !== next.worldTime.trim()) {
+    changes.push('時刻');
+  }
+  if (prev.observedStatus.currentLocation.trim() !== next.observedStatus.currentLocation.trim()) {
+    changes.push('現在地');
+  }
+  if (prev.observedStatus.summary.trim() !== next.observedStatus.summary.trim()) {
+    changes.push('状況要約');
+  }
+  const prevNpcs = prev.observedStatus.activeNpcs.join('|');
+  const nextNpcs = next.observedStatus.activeNpcs.join('|');
+  if (prevNpcs !== nextNpcs) {
+    changes.push('同席NPC');
+  }
+
+  let updatedCharCount = 0;
+  for (const ch of next.characters) {
+    const old = prev.characters.find((p) => p.id === ch.id);
+    if (
+      !old ||
+      old.affinity !== ch.affinity ||
+      old.affinityLabel !== ch.affinityLabel ||
+      old.observedLocation !== ch.observedLocation ||
+      old.observedState !== ch.observedState ||
+      old.met !== ch.met
+    ) {
+      updatedCharCount++;
+    }
+  }
+  if (updatedCharCount > 0) {
+    changes.push(`人物${updatedCharCount}名`);
+  }
+  if (next.worldLore.length > prev.worldLore.length) {
+    changes.push(`世界観+${next.worldLore.length - prev.worldLore.length}`);
+  }
+  return changes;
+}
+
 /**
  * Resynchronizes WorldState (worldTime, observedStatus, characters) from recent novel prose
  * using Step 1 AI, without advancing the story or adding a new message.
@@ -388,35 +451,66 @@ export async function syncStatusFromRecentProse(
   story: Story,
   settings: AppSettings,
   signal?: AbortSignal
-): Promise<{ nextState: WorldState; usage: TokenUsage }> {
-  const latestTurnNumber =
-    story.messages.length > 0 ? story.messages[story.messages.length - 1].turnNumber : 0;
-  const latestText = story.messages
-    .filter((m) => m.role !== 'system')
-    .slice(-2)
-    .map((m) => m.content)
-    .join('\n');
+): Promise<{ nextState: WorldState; usage: TokenUsage; changedFields: string[] }> {
+  const nonSystemMessages = story.messages.filter((m) => m.role !== 'system');
+  if (nonSystemMessages.length === 0) {
+    throw new Error('同期元の小説本文がまだありません。');
+  }
 
-  const context = retrieveRelevantContext(story, latestText);
-  const msgs = buildStatusResyncMessages(story, context, settings.customStep1Prompt);
-  const res = await callStep1WithRetry<Step1Output>(
-    msgs,
-    settings.step1,
-    settings,
-    step1OutputSchema,
-    signal
-  );
+  const latestTurnNumber = story.messages[story.messages.length - 1].turnNumber;
+  const baseMsgs = buildStatusResyncMessages(story);
+  let totalUsage = zeroUsage();
 
-  const { nextState } = applyStep1Update(
-    story.currentState,
-    res.data,
-    story.protagonist.gender,
-    latestTurnNumber
-  );
+  const resyncConfig: StepConfig = {
+    ...settings.step1,
+    temperature: Math.min(0.35, settings.step1.temperature),
+    maxTokens: Math.max(settings.step1.maxTokens, 2400),
+  };
+
+  let bestState = story.currentState;
+  let bestChanges: string[] = [];
+
+  for (let pass = 0; pass < 2; pass++) {
+    const msgs =
+      pass === 0
+        ? baseMsgs
+        : appendCorrectionToMessages(
+            baseMsgs,
+            '前回の出力では古い状況ウィンドウから変化がありませんでした。必ず【小説本文】の末尾の展開を読み取り、observed_status_update.summary を現在の最新状況へ新しく書き直し、登場キャラの observed_state や現在地・時刻を更新してください。'
+          );
+
+    const res = await callStep1WithRetry<Step1Output>(
+      msgs,
+      resyncConfig,
+      settings,
+      step1OutputSchema,
+      signal
+    );
+    totalUsage = addUsage(totalUsage, res.usage);
+
+    const { nextState } = applyStep1Update(
+      story.currentState,
+      res.data,
+      story.protagonist.gender,
+      latestTurnNumber,
+      {
+        protagonistName: story.protagonist.name,
+        markUpdatedCharsMet: true,
+      }
+    );
+
+    const changes = summarizeWorldStateChanges(story.currentState, nextState);
+    bestState = nextState;
+    bestChanges = changes;
+    if (changes.length > 0) {
+      break;
+    }
+  }
 
   return {
-    nextState,
-    usage: res.usage,
+    nextState: bestState,
+    usage: totalUsage,
+    changedFields: bestChanges,
   };
 }
 

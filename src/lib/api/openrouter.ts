@@ -140,10 +140,32 @@ export async function callOpenRouter(
   }
 
   const data = await res.json();
-  const content: string = data?.choices?.[0]?.message?.content ?? '';
-  const finishReason: string = data?.choices?.[0]?.finish_reason ?? '';
+  const choice = data?.choices?.[0];
+  const msgObj = choice?.message;
+  const content: string = typeof msgObj?.content === 'string' ? msgObj.content : '';
+  const reasoningText: string =
+    typeof msgObj?.reasoning === 'string'
+      ? msgObj.reasoning
+      : typeof msgObj?.reasoning_content === 'string'
+        ? msgObj.reasoning_content
+        : '';
+  const finishReason: string = choice?.finish_reason ?? '';
 
-  if (!content.trim() || finishReason === 'content_filter' || detectRefusal(content)) {
+  if (!content.trim()) {
+    if (finishReason === 'length') {
+      throw new Error(
+        '応答が最大トークン数（Max Tokens）に達し本文が空になりました（思考トークン消費超過の可能性があります）。'
+      );
+    }
+    throw new RefusalError(
+      reasoningText
+        ? 'モデルの思考出力のみで最終JSONが空になりました。再試行またはMax Tokens引き上げを行ってください。'
+        : 'プロバイダーまたはモデルにより応答が空・または拒否されました。プロバイダーや予備モデルを切り替えてリロールできます。',
+      content
+    );
+  }
+
+  if (finishReason === 'content_filter' || detectRefusal(content)) {
     throw new RefusalError(
       'プロバイダーまたはモデルにより応答が空・または拒否されました。プロバイダーや予備モデルを切り替えてリロールできます。',
       content

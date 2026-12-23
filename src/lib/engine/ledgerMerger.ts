@@ -99,6 +99,40 @@ function parseTrueEventLine(
   };
 }
 
+function nonEmptyStr(nextVal: string | undefined, fallback: string): string {
+  const trimmed = nextVal?.trim();
+  return trimmed ? trimmed : fallback;
+}
+
+function findMatchingCharacterIndex(characters: Character[], rawName: string): number {
+  const name = rawName.trim();
+  if (!name) return -1;
+  const exactIdx = characters.findIndex((c) => c.name.trim() === name);
+  if (exactIdx !== -1) return exactIdx;
+
+  // Unambiguous prefix/contains match (e.g. "エリス" <-> "エリス・ヴァレン")
+  const sepMatches = characters
+    .map((c, idx) => ({ c, idx }))
+    .filter(({ c }) => {
+      const existing = c.name.trim();
+      return (
+        existing.startsWith(`${name}・`) ||
+        existing.startsWith(`${name} `) ||
+        existing.startsWith(`${name}　`) ||
+        name.startsWith(`${existing}・`) ||
+        name.startsWith(`${existing} `) ||
+        name.startsWith(`${existing}　`)
+      );
+    });
+  if (sepMatches.length === 1) return sepMatches[0].idx;
+  return -1;
+}
+
+export interface ApplyStep1Options {
+  protagonistName?: string;
+  markUpdatedCharsMet?: boolean;
+}
+
 /**
  * Merges Step 1 (or Meta Correction) output into the current WorldState
  * and returns both the next WorldState and a compact TurnStateDelta.
@@ -107,10 +141,12 @@ export function applyStep1Update(
   currentState: WorldState,
   output: Step1Output | MetaCorrectionOutput,
   protagonistGender: Gender,
-  turnNumber: number
+  turnNumber: number,
+  options?: ApplyStep1Options
 ): { nextState: WorldState; delta: TurnStateDelta } {
   const next = cloneWorldState(currentState);
   const delta: TurnStateDelta = {};
+  const protagonistNameTrimmed = options?.protagonistName?.trim() || '';
 
   // 1. World time (only present in Step1Output)
   if ('time_advance' in output && output.time_advance?.new_world_time?.trim()) {
@@ -137,15 +173,19 @@ export function applyStep1Update(
   }
   if (addedLore.length > 0) delta.addedLore = addedLore;
 
-  // 3. Character updates (merge by name)
+  // 3. Character updates (merge by name, skipping protagonist self-entries)
   const upsertedChars: Character[] = [];
   for (const cu of output.character_updates ?? []) {
-    const existingIdx = next.characters.findIndex((c) => c.name === cu.name);
+    const trimmedName = cu.name.trim();
+    if (!trimmedName) continue;
+    if (protagonistNameTrimmed && trimmedName === protagonistNameTrimmed) continue;
+
+    const existingIdx = findMatchingCharacterIndex(next.characters, trimmedName);
     if (existingIdx !== -1) {
       const prev = next.characters[existingIdx];
       const gender = cu.gender ?? prev.gender;
       const affinity = cu.affinity !== undefined ? Math.max(-100, Math.min(100, cu.affinity)) : prev.affinity;
-      const rawLabel = cu.affinity_label ?? prev.affinityLabel;
+      const rawLabel = nonEmptyStr(cu.affinity_label, prev.affinityLabel);
       const safeLabel = enforceAffinityLabelRule(protagonistGender, gender, affinity, rawLabel);
 
       // Merge skills by name
@@ -167,14 +207,14 @@ export function applyStep1Update(
         skills: mergedSkills,
         affinity,
         affinityLabel: safeLabel,
-        location: cu.location ?? prev.location,
-        observedLocation: cu.observed_location ?? prev.observedLocation,
-        values: cu.values ?? prev.values,
-        goals: cu.goals ?? prev.goals,
-        speechStyle: cu.speech_style ?? prev.speechStyle,
-        observedState: cu.observed_state ?? prev.observedState,
-        hiddenState: cu.hidden_state ?? prev.hiddenState,
-        met: cu.met ?? prev.met,
+        location: nonEmptyStr(cu.location, prev.location),
+        observedLocation: nonEmptyStr(cu.observed_location, prev.observedLocation),
+        values: nonEmptyStr(cu.values, prev.values),
+        goals: nonEmptyStr(cu.goals, prev.goals),
+        speechStyle: nonEmptyStr(cu.speech_style, prev.speechStyle),
+        observedState: nonEmptyStr(cu.observed_state, prev.observedState),
+        hiddenState: nonEmptyStr(cu.hidden_state, prev.hiddenState),
+        met: cu.met ?? (options?.markUpdatedCharsMet ? true : prev.met),
         lastSeenTurn: turnNumber,
       };
       next.characters[existingIdx] = updated;
@@ -186,11 +226,11 @@ export function applyStep1Update(
         protagonistGender,
         gender,
         affinity,
-        cu.affinity_label ?? ''
+        cu.affinity_label?.trim() || ''
       );
       const created: Character = {
         id: genId('char'),
-        name: cu.name,
+        name: trimmedName,
         gender,
         skills: (cu.skills ?? []).map((s) => ({
           name: s.name,
@@ -198,13 +238,14 @@ export function applyStep1Update(
         })),
         affinity,
         affinityLabel: safeLabel,
-        location: cu.location ?? next.observedStatus.currentLocation,
-        observedLocation: cu.observed_location ?? cu.location ?? next.observedStatus.currentLocation,
-        values: cu.values ?? '独自の価値観で行動する',
-        goals: cu.goals ?? '不明',
-        speechStyle: cu.speech_style ?? '自然な口調',
-        observedState: cu.observed_state ?? '姿を確認した',
-        hiddenState: cu.hidden_state ?? '',
+        location: cu.location?.trim() || next.observedStatus.currentLocation,
+        observedLocation:
+          cu.observed_location?.trim() || cu.location?.trim() || next.observedStatus.currentLocation,
+        values: cu.values?.trim() || '独自の価値観で行動する',
+        goals: cu.goals?.trim() || '不明',
+        speechStyle: cu.speech_style?.trim() || '自然な口調',
+        observedState: cu.observed_state?.trim() || '姿を確認した',
+        hiddenState: cu.hidden_state?.trim() || '',
         met: cu.met ?? true,
         lastSeenTurn: turnNumber,
       };
@@ -293,7 +334,7 @@ export function applyStep1Update(
 
   const nextLocation = osu?.current_location?.trim() || prevLocation;
   let nextSummary = osu?.summary?.trim() || '';
-  const nextActiveNpcs =
+  const rawNextActiveNpcs =
     osu?.active_npcs !== undefined
       ? osu.active_npcs
       : 'writer_brief' in output &&
@@ -301,6 +342,9 @@ export function applyStep1Update(
           output.writer_brief.active_characters.length > 0
         ? output.writer_brief.active_characters
         : next.observedStatus.activeNpcs;
+  const nextActiveNpcs = protagonistNameTrimmed
+    ? rawNextActiveNpcs.filter((n) => n.trim() !== protagonistNameTrimmed)
+    : rawNextActiveNpcs;
 
   // Fallback synthesis: if Step 1 omitted summary OR copied the previous summary verbatim,
   // derive a Fog-of-War-safe updated summary from public [表] events or writer_brief.scene_goal
