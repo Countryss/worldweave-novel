@@ -2,7 +2,12 @@ import { callOpenRouter, type ChatMessage } from '../api/openrouter';
 import { parseAndValidateJson } from '../api/jsonRepair';
 import { retrieveRelevantContext } from './contextRetriever';
 import { applyStep1Update, CHECKPOINT_INTERVAL, cloneWorldState } from './ledgerMerger';
-import { buildMetaCorrectionMessages, buildStep1Messages, buildStep2Messages } from './prompts';
+import {
+  buildMetaCorrectionMessages,
+  buildStatusResyncMessages,
+  buildStep1Messages,
+  buildStep2Messages,
+} from './prompts';
 import { parseUserInput, type ParsedUserInput } from '../parser/inputParser';
 import {
   metaCorrectionOutputSchema,
@@ -78,18 +83,28 @@ async function callStep1WithRetry<T>(
             },
           ];
 
-    const res = await callOpenRouter({
-      apiKey: settings.openRouterApiKey,
-      model: config.model,
-      messages: attemptMessages,
-      temperature: attempt === 0 ? config.temperature : Math.min(0.3, config.temperature),
-      maxTokens: config.maxTokens,
-      provider: config.provider,
-      jsonMode: attempt === 0,
-      stream: false,
-      signal,
-      customPresets: settings.customPresets,
-    });
+    let res;
+    try {
+      res = await callOpenRouter({
+        apiKey: settings.openRouterApiKey,
+        model: config.model,
+        messages: attemptMessages,
+        temperature: attempt === 0 ? config.temperature : Math.min(0.3, config.temperature),
+        maxTokens: config.maxTokens,
+        provider: config.provider,
+        jsonMode: attempt === 0,
+        stream: false,
+        signal,
+        customPresets: settings.customPresets,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt === 0 && /response_format|json_object/i.test(msg)) {
+        lastError = err;
+        continue;
+      }
+      throw err;
+    }
 
     totalUsage = addUsage(totalUsage, res.usage);
 
@@ -364,3 +379,44 @@ export async function rerollStep2Only(
     provider: step2Res.provider,
   };
 }
+
+/**
+ * Resynchronizes WorldState (worldTime, observedStatus, characters) from recent novel prose
+ * using Step 1 AI, without advancing the story or adding a new message.
+ */
+export async function syncStatusFromRecentProse(
+  story: Story,
+  settings: AppSettings,
+  signal?: AbortSignal
+): Promise<{ nextState: WorldState; usage: TokenUsage }> {
+  const latestTurnNumber =
+    story.messages.length > 0 ? story.messages[story.messages.length - 1].turnNumber : 0;
+  const latestText = story.messages
+    .filter((m) => m.role !== 'system')
+    .slice(-2)
+    .map((m) => m.content)
+    .join('\n');
+
+  const context = retrieveRelevantContext(story, latestText);
+  const msgs = buildStatusResyncMessages(story, context, settings.customStep1Prompt);
+  const res = await callStep1WithRetry<Step1Output>(
+    msgs,
+    settings.step1,
+    settings,
+    step1OutputSchema,
+    signal
+  );
+
+  const { nextState } = applyStep1Update(
+    story.currentState,
+    res.data,
+    story.protagonist.gender,
+    latestTurnNumber
+  );
+
+  return {
+    nextState,
+    usage: res.usage,
+  };
+}
+

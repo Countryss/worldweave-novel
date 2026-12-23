@@ -526,5 +526,54 @@ describe('aiGeneratedScenarioSchema', () => {
   });
 });
 
+describe('status update resilience & fallback synthesis', () => {
+  it('handles wrapped JSON, null fields, string observed_status_update, and Japanese gender in character_updates', () => {
+    const parsed = step1OutputSchema.parse({
+      result: {
+        time_advance: { new_world_time: '04/12 18:20', elapsed_reason: null },
+        observed_status_update: '雨宿りの廃屋でセツナと焚き火を囲んでいる。',
+        character_updates: [
+          {
+            name: 'セツナ',
+            gender: '女性',
+            affinity: null,
+            affinityLabel: '警戒しつつも話を聞いている',
+            observedState: '焚き火に手をかざしている',
+          },
+        ],
+      },
+    });
+
+    expect(parsed.time_advance.new_world_time).toBe('04/12 18:20');
+    expect(parsed.observed_status_update.summary).toBe(
+      '雨宿りの廃屋でセツナと焚き火を囲んでいる。'
+    );
+    expect(parsed.character_updates[0].gender).toBe('female');
+    expect(parsed.character_updates[0].observed_state).toBe('焚き火に手をかざしている');
+    expect(parsed.character_updates[0].affinity_label).toBe('警戒しつつも話を聞いている');
+  });
+
+  it('synthesizes Fog-of-War-safe status from public [表] events when Step 1 repeats old summary, without leaking [裏]', () => {
+    const init = createBaseWorldState();
+    const staleOutput = step1OutputSchema.parse({
+      observed_status_update: {
+        current_location: '黒猫亭',
+        summary: '酒場で休憩中', // verbatim copy of old summary
+        active_npcs: ['山田'],
+      },
+      true_event_log_additions: [
+        '04/12 15:10 [表] 山田から港の倉庫修理の依頼話を聞いた',
+        '04/12 15:12 [裏] 密輸組織のリーダーが刺客を放った',
+      ],
+    });
+
+    const { nextState, delta } = applyStep1Update(init, staleOutput, 'male', 2);
+    expect(nextState.observedStatus.summary).toContain('港の倉庫修理の依頼話を聞いた');
+    expect(nextState.observedStatus.summary).not.toContain('密輸組織');
+    expect(delta.observedStatus?.summary).toContain('港の倉庫修理の依頼話を聞いた');
+  });
+});
+
+
 
 

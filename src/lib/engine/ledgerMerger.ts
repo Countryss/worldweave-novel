@@ -287,19 +287,95 @@ export function applyStep1Update(
   if (removedCausalityIds.length > 0) delta.removedCausalityIds = removedCausalityIds;
 
   // 6. Observed status update (Fog of War surface)
-  if (output.observed_status_update) {
-    const osu = output.observed_status_update;
-    const changed =
-      osu.current_location !== undefined ||
-      osu.summary !== undefined ||
-      osu.active_npcs !== undefined;
-    if (changed) {
-      next.observedStatus = {
-        currentLocation: osu.current_location?.trim() || next.observedStatus.currentLocation,
-        summary: osu.summary?.trim() || next.observedStatus.summary,
-        activeNpcs: osu.active_npcs ?? next.observedStatus.activeNpcs,
-      };
-      delta.observedStatus = structuredClone(next.observedStatus);
+  const prevSummary = currentState.observedStatus.summary.trim();
+  const prevLocation = currentState.observedStatus.currentLocation.trim();
+  const osu = output.observed_status_update;
+
+  const nextLocation = osu?.current_location?.trim() || prevLocation;
+  let nextSummary = osu?.summary?.trim() || '';
+  const nextActiveNpcs =
+    osu?.active_npcs !== undefined
+      ? osu.active_npcs
+      : 'writer_brief' in output &&
+          output.writer_brief?.active_characters &&
+          output.writer_brief.active_characters.length > 0
+        ? output.writer_brief.active_characters
+        : next.observedStatus.activeNpcs;
+
+  // Fallback synthesis: if Step 1 omitted summary OR copied the previous summary verbatim,
+  // derive a Fog-of-War-safe updated summary from public [表] events or writer_brief.scene_goal
+  // (NEVER uses [裏] hidden events or hiddenState).
+  if (!nextSummary || nextSummary === prevSummary) {
+    const publicSummaries = addedEvents
+      .filter((e) => e.visibility === 'public' && e.summary.trim().length > 0)
+      .map((e) => e.summary.trim());
+
+    if (publicSummaries.length > 0) {
+      nextSummary = publicSummaries.slice(-2).join('。').replace(/。。+/g, '。');
+    } else if (
+      'writer_brief' in output &&
+      output.writer_brief?.scene_goal?.trim() &&
+      output.writer_brief.scene_goal.trim() !== '現在の状況に沿って自然に物語を進める'
+    ) {
+      const cleanedGoal = output.writer_brief.scene_goal
+        .trim()
+        .replace(/(場面を)?描写する。?$/, '')
+        .trim();
+      if (cleanedGoal && cleanedGoal !== prevSummary) {
+        nextSummary = cleanedGoal;
+      }
+    }
+  }
+
+  if (!nextSummary) {
+    nextSummary = prevSummary;
+  }
+
+  const statusChanged =
+    nextLocation !== prevLocation ||
+    nextSummary !== prevSummary ||
+    osu?.current_location !== undefined ||
+    osu?.summary !== undefined ||
+    osu?.active_npcs !== undefined;
+
+  if (statusChanged) {
+    next.observedStatus = {
+      currentLocation: nextLocation,
+      summary: nextSummary,
+      activeNpcs: nextActiveNpcs,
+    };
+    delta.observedStatus = structuredClone(next.observedStatus);
+  }
+
+  // Ensure any NPC present in activeNpcs is marked met=true and reflects current observedLocation
+  if (next.observedStatus.activeNpcs.length > 0) {
+    const activeSet = new Set(next.observedStatus.activeNpcs);
+    let touchedChar = false;
+    for (let i = 0; i < next.characters.length; i++) {
+      const ch = next.characters[i];
+      if (!activeSet.has(ch.name)) continue;
+      const explicitUpdate = (output.character_updates ?? []).find((u) => u.name === ch.name);
+      const needsMet = !ch.met;
+      const needsLoc =
+        !explicitUpdate?.observed_location &&
+        Boolean(next.observedStatus.currentLocation) &&
+        ch.observedLocation !== next.observedStatus.currentLocation;
+      if (needsMet || needsLoc) {
+        const updatedChar: Character = {
+          ...ch,
+          met: true,
+          observedLocation: needsLoc ? next.observedStatus.currentLocation : ch.observedLocation,
+          lastSeenTurn: turnNumber,
+        };
+        next.characters[i] = updatedChar;
+        const idxInUpserted = upsertedChars.findIndex((u) => u.id === updatedChar.id);
+        if (idxInUpserted !== -1) upsertedChars[idxInUpserted] = updatedChar;
+        else upsertedChars.push(updatedChar);
+        touchedChar = true;
+      }
+    }
+    if (touchedChar) {
+      delta.upsertedCharacters = upsertedChars;
     }
   }
 

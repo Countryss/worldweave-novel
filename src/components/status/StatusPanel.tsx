@@ -9,6 +9,7 @@ import {
   Loader2,
   MapPin,
   Plus,
+  RefreshCw,
   Shield,
   Sparkles,
   Trash2,
@@ -28,7 +29,7 @@ interface StatusPanelProps {
 type TabKey = 'status' | 'lore' | 'god';
 
 export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
-  const { activeStory, updateCurrentWorldState } = useStoryStore();
+  const { activeStory, phase, updateCurrentWorldState, resyncStatusFromProse } = useStoryStore();
   const { settings, saveWorldTemplate, saveUserTemplate } = useSettingsStore();
   const [tab, setTab] = useState<TabKey>('status');
   const [newLoreText, setNewLoreText] = useState('');
@@ -36,6 +37,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
   const [eventFilter, setEventFilter] = useState<'all' | 'public' | 'hidden'>('all');
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [optimizingLore, setOptimizingLore] = useState(false);
+  const [resyncingStatus, setResyncingStatus] = useState(false);
 
   const showToast = (msg: string) => {
     setSaveToast(msg);
@@ -117,9 +119,22 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
     }
   };
 
+  const handleResyncStatus = async () => {
+    if (resyncingStatus || phase !== 'idle') return;
+    setResyncingStatus(true);
+    try {
+      await resyncStatusFromProse();
+      showToast('直近の小説本文から状況・人物状態を最新化しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '状況の再同期に失敗しました');
+    } finally {
+      setResyncingStatus(false);
+    }
+  };
+
   const lastStatusUpdatedTurn = [...activeStory.messages]
     .reverse()
-    .find((m) => m.role === 'assistant' && m.stateDelta?.observedStatus)?.turnNumber;
+    .find((m) => m.stateDelta?.observedStatus)?.turnNumber;
 
   const state = activeStory.currentState;
   const protagonistGender = activeStory.protagonist.gender;
@@ -171,19 +186,33 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
     <div className="flex flex-col h-full bg-[#131620] text-slate-200">
       {/* Panel Header & Tabs */}
       <div className="shrink-0 px-3.5 pt-3 pb-2 border-b border-slate-800/90 space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold tracking-wide text-slate-300 flex items-center gap-1.5">
             <Compass className="w-3.5 h-3.5 text-indigo-400" />
             状況ウィンドウ
           </span>
-          {onCloseMobile && (
-            <button
-              onClick={onCloseMobile}
-              className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-1">
+            {activeStory.messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleResyncStatus()}
+                disabled={resyncingStatus || phase !== 'idle'}
+                className="px-2 py-1 rounded-md bg-slate-800/90 hover:bg-indigo-600/35 border border-slate-700/80 text-[10px] text-indigo-300 flex items-center gap-1 disabled:opacity-40 transition-colors"
+                title="直近の小説本文を読み直して状況・人物ステータスを最新化"
+              >
+                <RefreshCw className={`w-3 h-3 ${resyncingStatus ? 'animate-spin' : ''}`} />
+                最新化
+              </button>
+            )}
+            {onCloseMobile && (
+              <button
+                onClick={onCloseMobile}
+                className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-1 bg-slate-950/80 p-1 rounded-lg border border-slate-800/80">

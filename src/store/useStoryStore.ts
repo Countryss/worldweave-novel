@@ -18,6 +18,7 @@ import {
 import {
   executeTurn,
   rerollStep2Only,
+  syncStatusFromRecentProse,
   type TurnPhase,
 } from '../lib/engine/turnEngine';
 import { RefusalError } from '../lib/api/openrouter';
@@ -56,6 +57,7 @@ interface StoryStoreState {
   rewindToMessage: (messageId: string) => Promise<void>;
   branchFromMessage: (messageId: string, newTitle?: string) => Promise<void>;
   updateCurrentWorldState: (updater: (state: WorldState) => WorldState) => Promise<void>;
+  resyncStatusFromProse: () => Promise<void>;
   stopGeneration: () => void;
   clearError: () => void;
   triggerGistSync: (forcePushIds?: Set<string>) => Promise<void>;
@@ -451,6 +453,58 @@ export const useStoryStore = create<StoryStoreState>((set, get) => ({
       updatedAt: Date.now(),
       revision: story.revision + 1,
     };
+    await saveStory(updatedStory);
+    const summaries = await listStorySummaries();
+    set({ activeStory: updatedStory, summaries });
+    scheduleAutoSync(() => get().triggerGistSync());
+  },
+
+  resyncStatusFromProse: async () => {
+    const story = get().activeStory;
+    if (!story) return;
+
+    const settingsStore = useSettingsStore.getState();
+    const { settings, quotaInfo } = settingsStore;
+    const guardEval = evaluateBillingGuard(settings, quotaInfo);
+    if (guardEval.isChatBlocked) {
+      throw new Error(
+        guardEval.blockReason ?? '有料枠突入防止ガードが有効なため状況再同期を実行できません。'
+      );
+    }
+
+    const res = await syncStatusFromRecentProse(story, settings);
+    if (isFreeModelId(settings.step1.model)) {
+      settingsStore.recordFreeRequestsUsed(1);
+    }
+    void settingsStore.refreshQuota();
+
+    const nextMessages = [...story.messages];
+    if (nextMessages.length > 0) {
+      const lastIdx = nextMessages.length - 1;
+      nextMessages[lastIdx] = {
+        ...nextMessages[lastIdx],
+        checkpoint: cloneWorldState(res.nextState),
+        stateDelta: {
+          ...(nextMessages[lastIdx].stateDelta ?? {}),
+          observedStatus: structuredClone(res.nextState.observedStatus),
+        },
+      };
+    }
+
+    const updatedStory: Story = {
+      ...story,
+      currentState: res.nextState,
+      messages: nextMessages,
+      totalUsage: {
+        promptTokens: story.totalUsage.promptTokens + res.usage.promptTokens,
+        completionTokens: story.totalUsage.completionTokens + res.usage.completionTokens,
+        totalTokens: story.totalUsage.totalTokens + res.usage.totalTokens,
+        estimatedCostUsd: story.totalUsage.estimatedCostUsd + res.usage.estimatedCostUsd,
+      },
+      updatedAt: Date.now(),
+      revision: story.revision + 1,
+    };
+
     await saveStory(updatedStory);
     const summaries = await listStorySummaries();
     set({ activeStory: updatedStory, summaries });

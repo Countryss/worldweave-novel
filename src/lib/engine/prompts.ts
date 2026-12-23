@@ -153,12 +153,19 @@ export function buildStep1Messages(
           .join('\n')
       : '（登録キャラなし）';
 
-  const recentLogText = story.messages
-    .filter((m) => m.role !== 'system')
-    .slice(-6)
-    .map((m) => {
+  const clipKeepEnds = (text: string, maxLen: number): string => {
+    if (text.length <= maxLen) return text;
+    const headLen = Math.floor(maxLen * 0.35);
+    const tailLen = maxLen - headLen - 10;
+    return `${text.slice(0, headLen)}\n…（中略）…\n${text.slice(-tailLen)}`;
+  };
+
+  const recentNonSystem = story.messages.filter((m) => m.role !== 'system').slice(-6);
+  const recentLogText = recentNonSystem
+    .map((m, idx) => {
       const label = m.role === 'user' ? '【ユーザー】' : '【小説本文】';
-      return `${label}\n${m.content.slice(0, 700)}`;
+      const isLatest = idx >= recentNonSystem.length - 2;
+      return `${label}\n${clipKeepEnds(m.content, isLatest ? 1400 : 750)}`;
     })
     .join('\n\n');
 
@@ -174,7 +181,7 @@ export function buildStep1Messages(
 主人公設定: ${story.protagonist.description}${story.protagonist.notes ? ` / 補足: ${story.protagonist.notes}` : ''} / 技能: ${protagonistSkills}
 ※重要：主人公は「${formatGenderJa(story.protagonist.gender)}」のため、同性キャラへの恋愛感情は禁止（友情・信頼として扱う）。
 ${globalSection}
-=== 観測済み状況（表） ===
+=== 現在の観測済み状況（更新前の古い状態・このまま丸写し厳禁） ===
 現在地: ${story.currentState.observedStatus.currentLocation}
 サマリー: ${story.currentState.observedStatus.summary}
 同席NPC: ${story.currentState.observedStatus.activeNpcs.join('、') || 'なし'}
@@ -203,7 +210,7 @@ ${parsedInput.formattedForGm}
 【厳守】
 ・主人公「${story.protagonist.name}」の未入力の発言・行動・移動・意思決定は絶対に発生させないこと。
 ・登場する各NPCは「プレイヤーの顔色や指示を待つだけ」にせず、それぞれの個性・価値観・目的・その場の都合から自発的に動く（ただし本当に指示待ち／顔色伺いが性格・立場のキャラはその通り描く）。必ず writer_brief.npc_initiatives にキャラごとの具体的な表向き行動・態度を記すこと。
-・time_advance・observed_status_update（特に summary）・変化のあった character_updates は、大きな出来事がなくても毎ターン必ず最新状況へ更新して出力し、JSONのみを返してください。`;
+・【状況ウィンドウの毎ターン更新】直近の【小説本文】と今回の入力・展開を踏まえ、「このターン終了時点の最新状態」として time_advance・observed_status_update（特に summary を前の丸写しにせず最新内容へ書き換え）・登場／会話した全キャラの character_updates（未登録キャラの新規登録・observed_state・関係値変化を含む）を必ず出力し、JSONのみを返してください。`;
 
   return [
     { role: 'system', content: systemContent },
@@ -380,3 +387,91 @@ JSONのみで修正差分と応答を返してください。`;
     { role: 'user', content: userPayload },
   ];
 }
+
+/**
+ * Builds a dedicated Step 1 prompt to resynchronize observedStatus, worldTime, and characters
+ * with the actual recent novel prose without advancing the story.
+ */
+export function buildStatusResyncMessages(
+  story: Story,
+  context: RetrievedContext,
+  customSystemPrompt?: string
+): ChatMessage[] {
+  const systemContent = `${customSystemPrompt?.trim() || DEFAULT_STEP1_SYSTEM_PROMPT}
+
+【現在は状況ウィンドウ再同期モードです】
+物語を先に進めず、直近の小説本文にすでに書かれている事実だけを読み取って、現在時刻・現在地・観測状況サマリー・登場人物ステータス（未登録キャラの追加・関係値・表/裏状態）・判明した世界観を最新状態へ正確に同期してください。
+以下のJSONオブジェクトのみを出力してください：
+{
+  "thinking_summary": "直近本文と台帳の差分確認メモ",
+  "time_advance": {
+    "new_world_time": "本文に整合する現在時刻",
+    "elapsed_reason": ""
+  },
+  "observed_status_update": {
+    "current_location": "主人公の現在地",
+    "summary": "直近の小説本文を反映したユーザー視点の最新状況サマリー（裏情報は含めない）",
+    "active_npcs": ["現在同じ場にいるキャラ名"]
+  },
+  "character_updates": [
+    {
+      "name": "キャラ名",
+      "gender": "male | female | other",
+      "skills": [{ "name": "技能名", "level": 60 }],
+      "affinity": 0,
+      "affinity_label": "技能と関係性を端的に表す一行ラベル",
+      "location": "実際の現在地",
+      "observed_location": "ユーザー視点の所在",
+      "values": "価値観",
+      "goals": "現在の目的",
+      "speech_style": "口調メモ",
+      "observed_state": "直近本文に基づく最新の様子",
+      "hidden_state": "推測される本音や裏計画",
+      "met": true
+    }
+  ],
+  "world_lore_additions": [],
+  "true_event_log_additions": [],
+  "causality_updates": []
+}`;
+
+  const recentMsgs = story.messages.filter((m) => m.role !== 'system').slice(-8);
+  const recentLogText = recentMsgs
+    .map((m) => {
+      const label = m.role === 'user' ? '【ユーザー】' : '【小説本文】';
+      const body = m.content.length > 1400 ? `${m.content.slice(0, 450)}\n…\n${m.content.slice(-900)}` : m.content;
+      return `${label}\n${body}`;
+    })
+    .join('\n\n');
+
+  const charsText =
+    context.relevantCharacters.length > 0
+      ? context.relevantCharacters
+          .map(
+            (c) =>
+              `- ${c.name}（${formatGenderJa(c.gender)}）| 関係値:${c.affinity}（${c.affinityLabel}）| 観測所在:${c.observedLocation} | 表:${c.observedState}`
+          )
+          .join('\n')
+      : '（登録キャラなし）';
+
+  const userPayload = `=== 現在の古い状況ウィンドウ ===
+時刻: ${story.currentState.worldTime}
+現在地: ${story.currentState.observedStatus.currentLocation}
+サマリー: ${story.currentState.observedStatus.summary}
+同席NPC: ${story.currentState.observedStatus.activeNpcs.join('、') || 'なし'}
+主人公: ${story.protagonist.name}（性別: ${formatGenderJa(story.protagonist.gender)}）
+
+=== 現在登録済みの人物 ===
+${charsText}
+
+=== 直近の実際の会話・小説本文 ===
+${recentLogText || '（まだ本文がありません）'}
+
+上記の実際の小説本文と完全に一致するよう、最新の状況ウィンドウと人物ステータスをJSONのみで出力してください。`;
+
+  return [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userPayload },
+  ];
+}
+
