@@ -1,8 +1,10 @@
 import type {
   CausalityEntry,
   Character,
+  CharacterStatus,
   Gender,
   LoreEntry,
+  Skill,
   Story,
   TrueEventEntry,
   TurnStateDelta,
@@ -104,13 +106,62 @@ function nonEmptyStr(nextVal: string | undefined, fallback: string): string {
   return trimmed ? trimmed : fallback;
 }
 
+/**
+ * Returns true if a character is deceased or departed AND the protagonist knows about it
+ * (Fog of War: hidden deaths stay in active observed view until discovered).
+ */
+export function isCharacterObservedInactive(ch: Character): boolean {
+  const status = ch.status ?? 'active';
+  if (status === 'active') return false;
+  return ch.observedStatusKnown !== false;
+}
+
+function mergeAliases(currentName: string, ...lists: Array<string[] | undefined>): string[] | undefined {
+  const nameTrimmed = currentName.trim();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of lists) {
+    if (!list) continue;
+    for (const raw of list) {
+      const s = raw.trim();
+      if (!s || s === nameTrimmed || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function mergeSkillArrays(base: Skill[], incoming?: Skill[]): Skill[] {
+  const merged = [...base];
+  if (!incoming || incoming.length === 0) return merged;
+  for (const sk of incoming) {
+    const skIdx = merged.findIndex((s) => s.name === sk.name);
+    const level = Math.max(1, Math.min(100, sk.level));
+    if (skIdx !== -1) {
+      merged[skIdx] = { name: sk.name, level };
+    } else {
+      merged.push({ name: sk.name, level });
+    }
+  }
+  return merged;
+}
+
 function findMatchingCharacterIndex(characters: Character[], rawName: string): number {
   const name = rawName.trim();
   if (!name) return -1;
+
+  // 1. Exact current name match
   const exactIdx = characters.findIndex((c) => c.name.trim() === name);
   if (exactIdx !== -1) return exactIdx;
 
-  // Unambiguous prefix/contains match (e.g. "エリス" <-> "エリス・ヴァレン")
+  // 2. Exact alias match (prevents renamed characters from splitting again)
+  const aliasIdx = characters.findIndex((c) =>
+    (c.aliases ?? []).some((a) => a.trim() === name)
+  );
+  if (aliasIdx !== -1) return aliasIdx;
+
+  // 3. Unambiguous prefix/contains match (e.g. "エリス" <-> "エリス・ヴァレン")
   const sepMatches = characters
     .map((c, idx) => ({ c, idx }))
     .filter(({ c }) => {
@@ -126,6 +177,153 @@ function findMatchingCharacterIndex(characters: Character[], rawName: string): n
     });
   if (sepMatches.length === 1) return sepMatches[0].idx;
   return -1;
+}
+
+/**
+ * Combines a source duplicate character into a target character record.
+ */
+function combineCharacterRecords(target: Character, source: Character): Character {
+  const skills = mergeSkillArrays(source.skills, target.skills);
+  const aliases = mergeAliases(target.name, target.aliases, source.aliases, [source.name]);
+  const pickText = (primary: string, secondary: string, genericSet: string[] = []) => {
+    const p = primary.trim();
+    const s = secondary.trim();
+    if (p && !genericSet.includes(p)) return p;
+    if (s) return s;
+    return p;
+  };
+
+  return {
+    ...target,
+    aliases,
+    status: target.status ?? source.status,
+    statusNote: target.statusNote || source.statusNote,
+    observedStatusKnown: target.observedStatusKnown ?? source.observedStatusKnown,
+    gender: target.gender !== 'other' ? target.gender : source.gender,
+    skills,
+    affinity: target.affinity !== 0 ? target.affinity : source.affinity,
+    affinityLabel: pickText(target.affinityLabel, source.affinityLabel),
+    location: pickText(target.location, source.location),
+    observedLocation: pickText(target.observedLocation, source.observedLocation),
+    values: pickText(target.values, source.values, ['独自の価値観で行動する']),
+    goals: pickText(target.goals, source.goals, ['不明']),
+    speechStyle: pickText(target.speechStyle, source.speechStyle, ['自然な口調']),
+    observedState: pickText(target.observedState, source.observedState, ['姿を確認した']),
+    hiddenState: pickText(target.hiddenState, source.hiddenState),
+    met: target.met || source.met,
+    lastSeenTurn: Math.max(target.lastSeenTurn, source.lastSeenTurn),
+  };
+}
+
+/**
+ * Manual UI helper: merges duplicate character (mergeFromId) into keepId, preserving aliases/skills.
+ */
+export function mergeCharactersInState(
+  state: WorldState,
+  keepId: string,
+  mergeFromId: string
+): WorldState {
+  if (keepId === mergeFromId) return state;
+  const next = cloneWorldState(state);
+  const keepIdx = next.characters.findIndex((c) => c.id === keepId);
+  const fromIdx = next.characters.findIndex((c) => c.id === mergeFromId);
+  if (keepIdx === -1 || fromIdx === -1) return next;
+
+  const target = next.characters[keepIdx];
+  const source = next.characters[fromIdx];
+  const merged = combineCharacterRecords(target, source);
+
+  next.characters[keepIdx] = merged;
+  next.characters.splice(fromIdx, 1);
+
+  const sourceNames = new Set([source.name.trim(), ...(source.aliases ?? []).map((a) => a.trim())]);
+  next.observedStatus.activeNpcs = Array.from(
+    new Set(
+      next.observedStatus.activeNpcs.map((n) => (sourceNames.has(n.trim()) ? merged.name : n))
+    )
+  );
+  return next;
+}
+
+/**
+ * Manual UI helper: renames a character, recording the old name as an alias and updating activeNpcs.
+ */
+export function renameCharacterInState(
+  state: WorldState,
+  charId: string,
+  newName: string
+): WorldState {
+  const trimmed = newName.trim();
+  if (!trimmed) return state;
+  const next = cloneWorldState(state);
+  const idx = next.characters.findIndex((c) => c.id === charId);
+  if (idx === -1) return next;
+
+  const prev = next.characters[idx];
+  const oldName = prev.name.trim();
+  if (oldName === trimmed) return next;
+
+  next.characters[idx] = {
+    ...prev,
+    name: trimmed,
+    aliases: mergeAliases(trimmed, prev.aliases, [oldName]),
+  };
+
+  next.observedStatus.activeNpcs = Array.from(
+    new Set(next.observedStatus.activeNpcs.map((n) => (n.trim() === oldName ? trimmed : n)))
+  );
+  return next;
+}
+
+/**
+ * Manual UI helper: updates a character's lifecycle status ('active' | 'deceased' | 'departed').
+ */
+export function setCharacterStatusInState(
+  state: WorldState,
+  charId: string,
+  status: CharacterStatus,
+  statusNote?: string
+): WorldState {
+  const next = cloneWorldState(state);
+  const idx = next.characters.findIndex((c) => c.id === charId);
+  if (idx === -1) return next;
+
+  const prev = next.characters[idx];
+  next.characters[idx] = {
+    ...prev,
+    status,
+    statusNote:
+      status === 'active'
+        ? undefined
+        : statusNote !== undefined
+          ? statusNote.trim() || undefined
+          : prev.statusNote,
+    observedStatusKnown: status === 'active' ? undefined : true,
+  };
+
+  if (status !== 'active') {
+    const names = new Set([prev.name.trim(), ...(prev.aliases ?? []).map((a) => a.trim())]);
+    next.observedStatus.activeNpcs = next.observedStatus.activeNpcs.filter(
+      (n) => !names.has(n.trim())
+    );
+  }
+  return next;
+}
+
+/**
+ * Manual UI helper: deletes a character entry completely and cleans activeNpcs.
+ */
+export function deleteCharacterInState(state: WorldState, charId: string): WorldState {
+  const next = cloneWorldState(state);
+  const target = next.characters.find((c) => c.id === charId);
+  if (!target) return next;
+
+  next.characters = next.characters.filter((c) => c.id !== charId);
+  const names = new Set([target.name.trim(), ...(target.aliases ?? []).map((a) => a.trim())]);
+  next.observedStatus.activeNpcs = next.observedStatus.activeNpcs.filter(
+    (n) => !names.has(n.trim())
+  );
+  return next;
 }
 
 export interface ApplyStep1Options {
@@ -173,36 +371,112 @@ export function applyStep1Update(
   }
   if (addedLore.length > 0) delta.addedLore = addedLore;
 
-  // 3. Character updates (merge by name, skipping protagonist self-entries)
+  // 3. Character updates (merge/rename/lifecycle/delete, skipping protagonist self-entries)
   const upsertedChars: Character[] = [];
+  const removedCharIds: string[] = [];
+  const renamedNameMap = new Map<string, string>();
+  const removedNames = new Set<string>();
+
+  const recordUpserted = (ch: Character) => {
+    const idx = upsertedChars.findIndex((u) => u.id === ch.id);
+    if (idx !== -1) upsertedChars[idx] = ch;
+    else upsertedChars.push(ch);
+  };
+
   for (const cu of output.character_updates ?? []) {
     const trimmedName = cu.name.trim();
     if (!trimmedName) continue;
     if (protagonistNameTrimmed && trimmedName === protagonistNameTrimmed) continue;
 
-    const existingIdx = findMatchingCharacterIndex(next.characters, trimmedName);
-    if (existingIdx !== -1) {
-      const prev = next.characters[existingIdx];
-      const gender = cu.gender ?? prev.gender;
-      const affinity = cu.affinity !== undefined ? Math.max(-100, Math.min(100, cu.affinity)) : prev.affinity;
-      const rawLabel = nonEmptyStr(cu.affinity_label, prev.affinityLabel);
-      const safeLabel = enforceAffinityLabelRule(protagonistGender, gender, affinity, rawLabel);
+    // 3a. Explicit character removal
+    if (cu.remove) {
+      const rmIdx = findMatchingCharacterIndex(next.characters, trimmedName);
+      if (rmIdx !== -1) {
+        const removed = next.characters[rmIdx];
+        removedCharIds.push(removed.id);
+        removedNames.add(removed.name.trim());
+        for (const a of removed.aliases ?? []) removedNames.add(a.trim());
+        next.characters.splice(rmIdx, 1);
+      } else {
+        removedNames.add(trimmedName);
+      }
+      continue;
+    }
 
-      // Merge skills by name
-      const mergedSkills = [...prev.skills];
-      if (cu.skills && cu.skills.length > 0) {
-        for (const sk of cu.skills) {
-          const skIdx = mergedSkills.findIndex((s) => s.name === sk.name);
-          if (skIdx !== -1) {
-            mergedSkills[skIdx] = { name: sk.name, level: Math.max(1, Math.min(100, sk.level)) };
-          } else {
-            mergedSkills.push({ name: sk.name, level: Math.max(1, Math.min(100, sk.level)) });
-          }
+    // 3b. Resolve merges / renames from merge_from (e.g. ["名もなき騎士"] -> "ガウェイン")
+    let targetIdx = findMatchingCharacterIndex(next.characters, trimmedName);
+    const mergeFromNames = (cu.merge_from ?? [])
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && s !== trimmedName);
+
+    const absorbedAliases: string[] = [...mergeFromNames, ...(cu.aliases ?? [])];
+
+    if (mergeFromNames.length > 0) {
+      for (const oldName of mergeFromNames) {
+        renamedNameMap.set(oldName, trimmedName);
+        const srcIdx = findMatchingCharacterIndex(next.characters, oldName);
+        if (srcIdx === -1) continue;
+
+        if (targetIdx === -1) {
+          // Rename existing temporary/old character in-place to the new revealed name
+          const promoted = next.characters[srcIdx];
+          const prevOldName = promoted.name.trim();
+          renamedNameMap.set(prevOldName, trimmedName);
+          next.characters[srcIdx] = {
+            ...promoted,
+            name: trimmedName,
+            aliases: mergeAliases(trimmedName, promoted.aliases, [prevOldName, oldName]),
+          };
+          targetIdx = srcIdx;
+        } else if (srcIdx !== targetIdx) {
+          // Both old duplicate and new character exist -> merge source into target & delete source
+          const source = next.characters[srcIdx];
+          const target = next.characters[targetIdx];
+          renamedNameMap.set(source.name.trim(), trimmedName);
+          for (const a of source.aliases ?? []) renamedNameMap.set(a.trim(), trimmedName);
+
+          next.characters[targetIdx] = combineCharacterRecords(target, source);
+          removedCharIds.push(source.id);
+          next.characters.splice(srcIdx, 1);
+          if (srcIdx < targetIdx) targetIdx--;
         }
       }
+    }
+
+    if (targetIdx !== -1) {
+      const prev = next.characters[targetIdx];
+      // If matched via alias (e.g. old alias mentioned), keep the canonical current name unless merge_from requested rename
+      const canonicalName = mergeFromNames.length > 0 ? trimmedName : prev.name;
+      if (prev.name.trim() !== canonicalName) {
+        renamedNameMap.set(prev.name.trim(), canonicalName);
+      }
+
+      const gender = cu.gender ?? prev.gender;
+      const affinity =
+        cu.affinity !== undefined ? Math.max(-100, Math.min(100, cu.affinity)) : prev.affinity;
+      const rawLabel = nonEmptyStr(cu.affinity_label, prev.affinityLabel);
+      const safeLabel = enforceAffinityLabelRule(protagonistGender, gender, affinity, rawLabel);
+      const mergedSkills = mergeSkillArrays(prev.skills, cu.skills);
+
+      const nextStatus: CharacterStatus | undefined = cu.status ?? prev.status;
+      const nextStatusNote =
+        nextStatus === 'active'
+          ? undefined
+          : cu.status_note?.trim() || prev.statusNote;
+      const nextObservedKnown =
+        nextStatus === 'active'
+          ? undefined
+          : cu.observed_status_known !== undefined
+            ? cu.observed_status_known
+            : prev.observedStatusKnown ?? (nextStatus ? true : undefined);
 
       const updated: Character = {
         ...prev,
+        name: canonicalName,
+        aliases: mergeAliases(canonicalName, prev.aliases, absorbedAliases),
+        status: nextStatus,
+        statusNote: nextStatusNote,
+        observedStatusKnown: nextObservedKnown,
         gender,
         skills: mergedSkills,
         affinity,
@@ -217,8 +491,8 @@ export function applyStep1Update(
         met: cu.met ?? (options?.markUpdatedCharsMet ? true : prev.met),
         lastSeenTurn: turnNumber,
       };
-      next.characters[existingIdx] = updated;
-      upsertedChars.push(updated);
+      next.characters[targetIdx] = updated;
+      recordUpserted(updated);
     } else {
       const gender: Gender = cu.gender ?? 'other';
       const affinity = cu.affinity !== undefined ? Math.max(-100, Math.min(100, cu.affinity)) : 0;
@@ -228,9 +502,17 @@ export function applyStep1Update(
         affinity,
         cu.affinity_label?.trim() || ''
       );
+      const nextStatus: CharacterStatus | undefined = cu.status;
       const created: Character = {
         id: genId('char'),
         name: trimmedName,
+        aliases: mergeAliases(trimmedName, absorbedAliases),
+        status: nextStatus,
+        statusNote: nextStatus && nextStatus !== 'active' ? cu.status_note?.trim() : undefined,
+        observedStatusKnown:
+          nextStatus && nextStatus !== 'active'
+            ? cu.observed_status_known ?? true
+            : undefined,
         gender,
         skills: (cu.skills ?? []).map((s) => ({
           name: s.name,
@@ -250,10 +532,11 @@ export function applyStep1Update(
         lastSeenTurn: turnNumber,
       };
       next.characters.push(created);
-      upsertedChars.push(created);
+      recordUpserted(created);
     }
   }
   if (upsertedChars.length > 0) delta.upsertedCharacters = upsertedChars;
+  if (removedCharIds.length > 0) delta.removedCharacterIds = removedCharIds;
 
   // 4. True event log additions + automatic rollup compression when log grows large
   const knownNames = next.characters.map((c) => c.name);
@@ -342,9 +625,35 @@ export function applyStep1Update(
           output.writer_brief.active_characters.length > 0
         ? output.writer_brief.active_characters
         : next.observedStatus.activeNpcs;
-  const nextActiveNpcs = protagonistNameTrimmed
-    ? rawNextActiveNpcs.filter((n) => n.trim() !== protagonistNameTrimmed)
-    : rawNextActiveNpcs;
+
+  // Build map of aliases -> canonical name & set of observed inactive (deceased/departed) names
+  const aliasToCanonical = new Map<string, string>(renamedNameMap);
+  const inactiveNames = new Set<string>(removedNames);
+  for (const ch of next.characters) {
+    for (const alias of ch.aliases ?? []) {
+      aliasToCanonical.set(alias.trim(), ch.name);
+    }
+    if (isCharacterObservedInactive(ch)) {
+      inactiveNames.add(ch.name.trim());
+      for (const alias of ch.aliases ?? []) inactiveNames.add(alias.trim());
+    }
+  }
+
+  const nextActiveNpcs = Array.from(
+    new Set(
+      rawNextActiveNpcs
+        .map((n) => {
+          const t = n.trim();
+          return aliasToCanonical.get(t) ?? t;
+        })
+        .filter(
+          (n) =>
+            Boolean(n) &&
+            (!protagonistNameTrimmed || n !== protagonistNameTrimmed) &&
+            !inactiveNames.has(n)
+        )
+    )
+  );
 
   // Fallback synthesis: if Step 1 omitted summary OR copied the previous summary verbatim,
   // derive a Fog-of-War-safe updated summary from public [表] events or writer_brief.scene_goal
@@ -375,9 +684,13 @@ export function applyStep1Update(
     nextSummary = prevSummary;
   }
 
+  const activeNpcsChanged =
+    nextActiveNpcs.join('|') !== currentState.observedStatus.activeNpcs.join('|');
+
   const statusChanged =
     nextLocation !== prevLocation ||
     nextSummary !== prevSummary ||
+    activeNpcsChanged ||
     osu?.current_location !== undefined ||
     osu?.summary !== undefined ||
     osu?.active_npcs !== undefined;
@@ -391,13 +704,13 @@ export function applyStep1Update(
     delta.observedStatus = structuredClone(next.observedStatus);
   }
 
-  // Ensure any NPC present in activeNpcs is marked met=true and reflects current observedLocation
+  // Ensure any active NPC present in activeNpcs is marked met=true and reflects current observedLocation
   if (next.observedStatus.activeNpcs.length > 0) {
     const activeSet = new Set(next.observedStatus.activeNpcs);
     let touchedChar = false;
     for (let i = 0; i < next.characters.length; i++) {
       const ch = next.characters[i];
-      if (!activeSet.has(ch.name)) continue;
+      if (!activeSet.has(ch.name) || isCharacterObservedInactive(ch)) continue;
       const explicitUpdate = (output.character_updates ?? []).find((u) => u.name === ch.name);
       const needsMet = !ch.met;
       const needsLoc =
@@ -412,9 +725,7 @@ export function applyStep1Update(
           lastSeenTurn: turnNumber,
         };
         next.characters[i] = updatedChar;
-        const idxInUpserted = upsertedChars.findIndex((u) => u.id === updatedChar.id);
-        if (idxInUpserted !== -1) upsertedChars[idxInUpserted] = updatedChar;
-        else upsertedChars.push(updatedChar);
+        recordUpserted(updatedChar);
         touchedChar = true;
       }
     }
@@ -463,16 +774,16 @@ export function applyDeltaToState(state: WorldState, delta: TurnStateDelta): Wor
     const rm = new Set(delta.removedCausalityIds);
     next.causalityLedger = next.causalityLedger.filter((c) => !rm.has(c.id));
   }
+  if (delta.removedCharacterIds) {
+    const rm = new Set(delta.removedCharacterIds);
+    next.characters = next.characters.filter((c) => !rm.has(c.id));
+  }
   if (delta.upsertedCharacters) {
     for (const ch of delta.upsertedCharacters) {
       const idx = next.characters.findIndex((item) => item.id === ch.id || item.name === ch.name);
       if (idx !== -1) next.characters[idx] = structuredClone(ch);
       else next.characters.push(structuredClone(ch));
     }
-  }
-  if (delta.removedCharacterIds) {
-    const rm = new Set(delta.removedCharacterIds);
-    next.characters = next.characters.filter((c) => !rm.has(c.id));
   }
 
   return next;

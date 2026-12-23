@@ -420,11 +420,20 @@ function summarizeWorldStateChanges(prev: WorldState, next: WorldState): string[
     changes.push('同席NPC');
   }
 
+  const nextIdSet = new Set(next.characters.map((c) => c.id));
+  const removedCount = prev.characters.filter((c) => !nextIdSet.has(c.id)).length;
+  if (removedCount > 0) {
+    changes.push(`人物統合/削除${removedCount}件`);
+  }
+
   let updatedCharCount = 0;
   for (const ch of next.characters) {
     const old = prev.characters.find((p) => p.id === ch.id);
     if (
       !old ||
+      old.name !== ch.name ||
+      (old.status ?? 'active') !== (ch.status ?? 'active') ||
+      (old.statusNote ?? '') !== (ch.statusNote ?? '') ||
       old.affinity !== ch.affinity ||
       old.affinityLabel !== ch.affinityLabel ||
       old.observedLocation !== ch.observedLocation ||

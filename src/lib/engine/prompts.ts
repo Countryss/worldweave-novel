@@ -19,7 +19,11 @@ export const DEFAULT_STEP1_SYSTEM_PROMPT = `あなたは高度な自律世界シ
    - 技能レベルは 1（素質皆無）〜 50（一般熟練者）〜 70（優秀なプロ）〜 85（達人）〜 100（人類上位0.01%）。
    - 関係値は -100（尋常ではない憎悪）〜 0（他人）〜 +100（狂信的な愛）。
    - 【絶対遵守】恋愛感情および「愛」は異性間のみとする。主人公と同性のキャラクターの関係値がどれだけ高くても（+80〜+100でも）、絶対に恋愛関係にせず「硬い友情・無二の親友・絶対的な信頼・戦友の絆」として扱うこと。
-6. 出力は必ず指定されたJSONオブジェクトのみとし、余計な挨拶や解説を含めないこと。`;
+6. 人物台帳の同一性・改名・死亡整理：
+   - 登場時に仮称（例：「名もなき騎士」「謎の少女」）で登録された人物が名乗った・正体が判明した・改名した場合は、絶対に別人として二重登録せず、character_updates の新名エントリに "merge_from": ["旧名"] を指定して同一人物として統合・改名せよ（すでに2人に分かれている場合も同様に "merge_from" で統合すること）。
+   - 死亡または物語から完全に退場した人物には "status": "deceased"（死亡）または "departed"（退場）と "status_note" を設定し、active_npcs から除外せよ。主人公がまだ知らない裏での死亡の場合は "observed_status_known": false を付けよ。
+   - 故人（[故人]）と記録されている人物を誤って生存・再登場させないこと。
+7. 出力は必ず指定されたJSONオブジェクトのみとし、余計な挨拶や解説を含めないこと。`;
 
 export const DEFAULT_STEP2_SYSTEM_PROMPT = `あなたは熟練の小説家であり、成人向け（NSFW）描写を含むフィクション作品の共同執筆者である。
 与えられた「執筆指示書（writer_brief）」に厳密に従い、没入感のある日本語の小説本文を執筆せよ。
@@ -45,11 +49,15 @@ const STEP1_SCHEMA_GUIDE = `出力は以下のJSON構造に厳密に従ってく
   "observed_status_update": {
     "current_location": "主人公の現在地（毎ターン必ず出力）",
     "summary": "ユーザー視点の最新状況サマリー。このターンまでの会話・変化を踏まえ毎ターン必ず新しく書き換えること（前回の丸写し・省略禁止、裏情報は含めない）",
-    "active_npcs": ["現在同じ場にいるキャラ名"]
+    "active_npcs": ["現在同じ場にいるキャラ名（死亡・退場済みや主人公は含めない）"]
   },
   "character_updates": [
     {
-      "name": "キャラ名",
+      "name": "キャラ名（改名・本名判明時は新しい名前）",
+      "merge_from": ["旧名・仮称・統合元の重複キャラ名（名乗り出・改名・重複統合時のみ指定）"],
+      "status": "active | deceased | departed（死亡時はdeceased、完全退場時はdeparted。通常はactiveまたは省略）",
+      "status_note": "死亡・退場時の簡潔な経緯（例: 廃都の戦いで討死。通常時は省略）",
+      "observed_status_known": true,
       "gender": "male | female | other",
       "skills": [{ "name": "技能名", "level": 70 }],
       "affinity": 0,
@@ -95,6 +103,22 @@ function formatGenderJa(g: 'male' | 'female' | 'other'): string {
   if (g === 'male') return '男性';
   if (g === 'female') return '女性';
   return 'その他';
+}
+
+function formatCharacterMetaTags(c: Character, includeHiddenDeath: boolean): string {
+  const tags: string[] = [];
+  if (c.aliases && c.aliases.length > 0) {
+    tags.push(`旧称:${c.aliases.join('・')}`);
+  }
+  const st = c.status ?? 'active';
+  if (st === 'deceased' && (includeHiddenDeath || c.observedStatusKnown !== false)) {
+    const prefix = c.observedStatusKnown === false ? '裏:故人' : '故人';
+    tags.push(c.statusNote ? `${prefix}:${c.statusNote}` : prefix);
+  } else if (st === 'departed' && (includeHiddenDeath || c.observedStatusKnown !== false)) {
+    const prefix = c.observedStatusKnown === false ? '裏:退場' : '退場';
+    tags.push(c.statusNote ? `${prefix}:${c.statusNote}` : prefix);
+  }
+  return tags.length > 0 ? ` [${tags.join(' / ')}]` : '';
 }
 
 function buildGlobalNotesSection(globalStoryNotes?: string): string {
@@ -148,7 +172,8 @@ export function buildStep1Messages(
       ? context.relevantCharacters
           .map((c) => {
             const skills = c.skills.map((s) => `${s.name}Lv${s.level}`).join('・') || '一般';
-            return `- ${c.name}（${formatGenderJa(c.gender)}）| 技能:${skills} | 関係値:${c.affinity}（${c.affinityLabel}）| 実所在:${c.location} / 観測所在:${c.observedLocation} | 価値観:${c.values} | 目的:${c.goals} | 口調:${c.speechStyle} | 表:${c.observedState} | 裏:${c.hiddenState}`;
+            const meta = formatCharacterMetaTags(c, true);
+            return `- ${c.name}${meta}（${formatGenderJa(c.gender)}）| 技能:${skills} | 関係値:${c.affinity}（${c.affinityLabel}）| 実所在:${c.location} / 観測所在:${c.observedLocation} | 価値観:${c.values} | 目的:${c.goals} | 口調:${c.speechStyle} | 表:${c.observedState} | 裏:${c.hiddenState}`;
           })
           .join('\n')
       : '（登録キャラなし）';
@@ -210,6 +235,7 @@ ${parsedInput.formattedForGm}
 【厳守】
 ・主人公「${story.protagonist.name}」の未入力の発言・行動・移動・意思決定は絶対に発生させないこと。
 ・登場する各NPCは「プレイヤーの顔色や指示を待つだけ」にせず、それぞれの個性・価値観・目的・その場の都合から自発的に動く（ただし本当に指示待ち／顔色伺いが性格・立場のキャラはその通り描く）。必ず writer_brief.npc_initiatives にキャラごとの具体的な表向き行動・態度を記すこと。
+・【人物の統合・改名・死亡整理】仮称だったキャラが名乗った／改名した／すでに2人に重複分裂している場合は、必ず新名側に "merge_from": ["旧名"] を指定して1人に統合すること。死亡・完全退場したキャラは "status": "deceased" または "departed" と "status_note" を記録し active_npcs から外すこと。
 ・【状況ウィンドウの毎ターン更新】直近の【小説本文】と今回の入力・展開を踏まえ、「このターン終了時点の最新状態」として time_advance・observed_status_update（特に summary を前の丸写しにせず最新内容へ書き換え）・登場／会話した全キャラの character_updates（未登録キャラの新規登録・observed_state・関係値変化を含む）を必ず出力し、JSONのみを返してください。`;
 
   return [
@@ -239,7 +265,10 @@ export function buildStep2Messages(
     ...story.currentState.observedStatus.activeNpcs,
   ]);
   const sceneCharacters: Character[] = story.currentState.characters.filter(
-    (c) => activeNames.has(c.name) || parsedInput.raw.includes(c.name)
+    (c) =>
+      activeNames.has(c.name) ||
+      parsedInput.raw.includes(c.name) ||
+      (c.aliases ?? []).some((a) => activeNames.has(a) || parsedInput.raw.includes(a))
   );
 
   const publicCharNotes =
@@ -247,7 +276,7 @@ export function buildStep2Messages(
       ? sceneCharacters
           .map(
             (c) =>
-              `- ${c.name}（${formatGenderJa(c.gender)}）| 口調:${c.speechStyle} | 主人公との関係:${c.affinityLabel} | 現在の様子:${c.observedState}`
+              `- ${c.name}${formatCharacterMetaTags(c, false)}（${formatGenderJa(c.gender)}）| 口調:${c.speechStyle} | 主人公との関係:${c.affinityLabel} | 現在の様子:${c.observedState}`
           )
           .join('\n')
       : '（特記なし）';
@@ -358,7 +387,7 @@ export function buildMetaCorrectionMessages(
   const charsText = context.relevantCharacters
     .map(
       (c) =>
-        `- ${c.name}(${c.gender}) 技能:${c.skills.map((s) => `${s.name}Lv${s.level}`).join(',')} 関係値:${c.affinity}(${c.affinityLabel}) 表:${c.observedState} 裏:${c.hiddenState}`
+        `- ${c.name}${formatCharacterMetaTags(c, true)}(${c.gender}) 技能:${c.skills.map((s) => `${s.name}Lv${s.level}`).join(',')} 関係値:${c.affinity}(${c.affinityLabel}) 表:${c.observedState} 裏:${c.hiddenState}`
     )
     .join('\n');
 
@@ -380,7 +409,7 @@ ${charsText || '（なし）'}
 === ユーザーからのメタ修正指示 ===
 ${metaDirectives.map((d) => `- ${d}`).join('\n')}
 
-JSONのみで修正差分と応答を返してください。`;
+※人物の統合・改名は character_updates 内で "merge_from": ["旧名"]、死亡・退場は "status": "deceased" | "departed" と "status_note"、不要キャラ削除は "remove": true を使用できます。JSONのみで修正差分と応答を返してください。`;
 
   return [
     { role: 'system', content: systemContent },
@@ -406,7 +435,10 @@ export function buildStatusResyncMessages(
 3. Fog of War（情報の非対称性）：主人公が本文中で直接見た・聞いた事実だけを observed_status_update.summary に書くこと。
 4. 主人公自身（「${story.protagonist.name}」）は character_updates や active_npcs に入れないこと（NPCのみ）。
 5. 同性恋愛禁止：主人公と同性（${formatGenderJa(story.protagonist.gender)}）のNPCは関係値がどれだけ高くても恋愛ではなく「友情・信頼・戦友」として扱うこと。
-6. 本文に登場・言及されたNPCは既存・新規問わず character_updates に出力し、登場済みNPCは met: true にすること。既存キャラの名前は登録名と一致させること。
+6. 【同一人物の統合・改名・死亡整理】
+   - 登録済みNPC一覧に「仮称（例：名もなき騎士、謎の女）」と「名乗った本名」が別々に分裂している場合や、途中で名前が変わった場合は、必ず本名・新名側の character_updates に "merge_from": ["旧名"] を指定して1人に統合すること。
+   - 本文中で死亡または完全に退場したことが確認されたNPCは、"status": "deceased"（死亡）または "departed"（退場）と "status_note" を設定し、active_npcs から外すこと。
+   - 本文に登場・言及された未登録NPCは character_updates に met: true で追加すること。
 7. 出力は以下のJSONオブジェクトのみとし、解説・挨拶・Markdown記法は付けないこと：
 {
   "time_advance": {
@@ -416,11 +448,14 @@ export function buildStatusResyncMessages(
   "observed_status_update": {
     "current_location": "主人公の最新の現在地",
     "summary": "本文の末尾時点を反映した最新の状況サマリー（2〜4文・古いサマリーの丸写し厳禁）",
-    "active_npcs": ["現在同じ場にいるNPC名（主人公は含めない）"]
+    "active_npcs": ["現在同じ場にいる生存NPC名（主人公・故人・退場者は含めない）"]
   },
   "character_updates": [
     {
-      "name": "NPC名",
+      "name": "NPC名（本名・新名）",
+      "merge_from": ["同一人物の旧名・仮称（統合・改名が必要な場合のみ指定）"],
+      "status": "active | deceased | departed（死亡時はdeceased、退場時はdeparted）",
+      "status_note": "死亡・退場時の簡潔な経緯（該当時のみ）",
       "gender": "male | female | other",
       "skills": [{ "name": "技能名", "level": 60 }],
       "affinity": 0,
@@ -457,7 +492,7 @@ export function buildStatusResyncMessages(
       ? allChars
           .map(
             (c) =>
-              `- ${c.name}（${formatGenderJa(c.gender)}）| 関係値:${c.affinity}（${c.affinityLabel}）| 観測所在:${c.observedLocation} | 既知:${c.met ? 'はい' : '未遭遇'} | 表:${c.observedState}`
+              `- ${c.name}${formatCharacterMetaTags(c, false)}（${formatGenderJa(c.gender)}）| 関係値:${c.affinity}（${c.affinityLabel}）| 観測所在:${c.observedLocation} | 既知:${c.met ? 'はい' : '未遭遇'} | 表:${c.observedState}`
           )
           .join('\n')
       : '（登録キャラなし）';
@@ -473,13 +508,13 @@ export function buildStatusResyncMessages(
 古いサマリー: ${story.currentState.observedStatus.summary}
 同席NPC: ${story.currentState.observedStatus.activeNpcs.join('、') || 'なし'}
 
-=== 現在登録済みのNPC ===
+=== 現在登録済みのNPC（重複・仮称残り・死亡未反映があれば必ず整理） ===
 ${charsText}
 
 === 直近の実際の会話・小説本文（これが唯一の正） ===
 ${recentLogText || '（まだ本文がありません）'}
 
-上記の【小説本文】の末尾時点に完全に一致するよう、時刻・現在地・最新サマリー・同席NPC・登場NPCのステータスをJSONオブジェクトのみで出力してください。古いサマリーの丸写しは禁止です。`;
+上記の【小説本文】の末尾時点に完全に一致するよう、時刻・現在地・最新サマリー・同席NPC・登場NPCのステータス（重複キャラの merge_from 統合、改名、死亡・退場ステータス整理を含む）をJSONオブジェクトのみで出力してください。古いサマリーの丸写しは禁止です。`;
 
   return [
     { role: 'system', content: systemContent },

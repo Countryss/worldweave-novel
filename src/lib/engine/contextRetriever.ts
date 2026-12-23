@@ -124,20 +124,29 @@ export function retrieveRelevantContext(
   scoredLore.sort((a, b) => b.score - a.score);
   const relevantLore = scoredLore.slice(0, maxLore).map((x) => x.entry);
 
-  // 2. Score & select Characters (active in current location, mentioned in input, or recently seen)
+  // 2. Score & select Characters (active in current location, mentioned in input/aliases, or recently seen)
   const activeNpcSet = new Set(state.observedStatus.activeNpcs);
   const scoredChars = state.characters.map((char) => {
+    const namesToCheck = [char.name, ...(char.aliases ?? [])];
+    const isInactive = (char.status ?? 'active') !== 'active';
     let score = 0;
     if (activeNpcSet.has(char.name)) score += 20;
-    if (currentLocation && (char.location === currentLocation || char.observedLocation === currentLocation)) {
+    if (
+      !isInactive &&
+      currentLocation &&
+      (char.location === currentLocation || char.observedLocation === currentLocation)
+    ) {
       score += 15;
     }
-    if (userInput.includes(char.name)) score += 25;
-    if (recentAssistantText.includes(char.name)) score += 10;
-    score += scoreTextMatch(`${char.name} ${char.location} ${char.goals}`, terms);
-    // Recency bonus
+    const mentionedInInput = namesToCheck.some((n) => n && userInput.includes(n));
+    const mentionedInRecent = namesToCheck.some((n) => n && recentAssistantText.includes(n));
+    if (mentionedInInput) score += 25;
+    if (mentionedInRecent) score += 10;
+    score += scoreTextMatch(`${namesToCheck.join(' ')} ${char.location} ${char.goals}`, terms);
+    // Recency bonus for active characters; deprioritize deceased/departed unless explicitly mentioned
     const latestTurn = story.messages.length;
-    if (latestTurn - char.lastSeenTurn <= 5) score += 5;
+    if (!isInactive && latestTurn - char.lastSeenTurn <= 5) score += 5;
+    if (isInactive && !mentionedInInput && !mentionedInRecent) score -= 12;
     return { char, score };
   });
   scoredChars.sort((a, b) => b.score - a.score);

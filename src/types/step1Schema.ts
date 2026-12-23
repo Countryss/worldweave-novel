@@ -121,12 +121,84 @@ const causalityUpdateSchema = z.preprocess(
   })
 );
 
+function normalizeCharacterStatus(val: unknown): 'active' | 'deceased' | 'departed' | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const s = String(val).trim().toLowerCase();
+  if (!s) return undefined;
+  if (
+    s === 'deceased' ||
+    s === 'dead' ||
+    s === 'killed' ||
+    s === '死亡' ||
+    s === '故人' ||
+    s === '戦死' ||
+    s === '絶命' ||
+    s === '死去' ||
+    s === '消滅'
+  ) {
+    return 'deceased';
+  }
+  if (
+    s === 'departed' ||
+    s === 'left' ||
+    s === 'gone' ||
+    s === 'missing' ||
+    s === 'retired' ||
+    s === '退場' ||
+    s === '離脱' ||
+    s === '行方不明' ||
+    s === '別離'
+  ) {
+    return 'departed';
+  }
+  if (s === 'active' || s === 'alive' || s === '生存' || s === '活動中' || s === '健在') {
+    return 'active';
+  }
+  return undefined;
+}
+
 const characterUpdateSchema = z.preprocess(
   (val) => {
     if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
     const obj = val as Record<string, unknown>;
+    const mergeFrom = [
+      ...(toStringArray(obj.merge_from ?? obj.mergeFrom) ?? []),
+      ...(toStringArray(obj.previous_name ?? obj.previousName ?? obj.replaces ?? obj.old_name ?? obj.oldName) ?? []),
+    ];
+    const uniqueMergeFrom = Array.from(new Set(mergeFrom)).filter(Boolean);
+    const rawAction = String(obj.action ?? '').trim().toLowerCase();
+    const remove =
+      obj.remove === true ||
+      obj.delete === true ||
+      rawAction === 'delete' ||
+      rawAction === 'remove';
+    const rawKnown = obj.observed_status_known ?? obj.observedStatusKnown;
+    const observedStatusKnown =
+      typeof rawKnown === 'boolean'
+        ? rawKnown
+        : typeof rawKnown === 'string'
+          ? rawKnown.toLowerCase() === 'true'
+          : undefined;
+    // Notice: if obj.status is a lifecycle status ("deceased"|"departed"|"active"), map to lifecycle status rather than observed_state
+    const parsedLifecycleStatus = normalizeCharacterStatus(
+      obj.status ?? obj.lifecycle_status ?? obj.lifecycleStatus
+    );
+    const observedStateRaw =
+      obj.observed_state ??
+      obj.observedState ??
+      obj.state ??
+      (parsedLifecycleStatus ? undefined : obj.status);
+
     return {
       name: String(obj.name ?? '').trim(),
+      merge_from: uniqueMergeFrom.length > 0 ? uniqueMergeFrom : undefined,
+      aliases: toStringArray(obj.aliases),
+      status: parsedLifecycleStatus,
+      status_note: toOptionalNonEmptyString(
+        obj.status_note ?? obj.statusNote ?? obj.death_reason ?? obj.deathReason
+      ),
+      observed_status_known: observedStatusKnown,
+      remove: remove || undefined,
       gender: normalizeGender(obj.gender),
       skills: normalizeSkillsList(obj.skills),
       affinity: parseAffinity(obj.affinity),
@@ -136,9 +208,7 @@ const characterUpdateSchema = z.preprocess(
       values: toOptionalNonEmptyString(obj.values),
       goals: toOptionalNonEmptyString(obj.goals),
       speech_style: toOptionalNonEmptyString(obj.speech_style ?? obj.speechStyle),
-      observed_state: toOptionalNonEmptyString(
-        obj.observed_state ?? obj.observedState ?? obj.state ?? obj.status
-      ),
+      observed_state: toOptionalNonEmptyString(observedStateRaw),
       hidden_state: toOptionalNonEmptyString(obj.hidden_state ?? obj.hiddenState),
       met:
         typeof obj.met === 'boolean'
@@ -150,6 +220,12 @@ const characterUpdateSchema = z.preprocess(
   },
   z.object({
     name: z.string().min(1),
+    merge_from: z.array(z.string()).optional(),
+    aliases: z.array(z.string()).optional(),
+    status: z.enum(['active', 'deceased', 'departed']).optional(),
+    status_note: z.string().optional(),
+    observed_status_known: z.boolean().optional(),
+    remove: z.boolean().optional(),
     gender: z.enum(['male', 'female', 'other']).optional(),
     skills: z.array(skillSchema).optional(),
     affinity: z.number().min(-100).max(100).optional(),
@@ -336,15 +412,42 @@ function normalizeStep1Root(val: unknown): unknown {
   }
 
   const rawCharUpdates = obj.character_updates ?? obj.characterUpdates ?? obj.characters;
-  const filteredCharUpdates = Array.isArray(rawCharUpdates)
+  const normalizedCharList: Record<string, unknown>[] = Array.isArray(rawCharUpdates)
     ? rawCharUpdates.filter(
-        (c) =>
-          c &&
+        (c): c is Record<string, unknown> =>
+          Boolean(c) &&
           typeof c === 'object' &&
           !Array.isArray(c) &&
           String((c as Record<string, unknown>).name ?? '').trim().length > 0
       )
-    : undefined;
+    : [];
+
+  // Optional top-level character_merges: [{ from: "旧名", to: "本名" }]
+  const rawMerges = obj.character_merges ?? obj.characterMerges;
+  if (Array.isArray(rawMerges)) {
+    for (const m of rawMerges) {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+      const mo = m as Record<string, unknown>;
+      const toName = toOptionalNonEmptyString(mo.to ?? mo.target ?? mo.into ?? mo.name);
+      const fromNames = toStringArray(mo.from ?? mo.source ?? mo.merge_from ?? mo.previous_name);
+      if (toName && fromNames && fromNames.length > 0) {
+        normalizedCharList.push({ name: toName, merge_from: fromNames });
+      }
+    }
+  }
+
+  // Optional top-level removed_characters / deleted_characters: ["不要キャラ名"]
+  const rawRemovedChars = toStringArray(
+    obj.removed_characters ?? obj.removedCharacters ?? obj.deleted_characters ?? obj.deletedCharacters
+  );
+  if (rawRemovedChars && rawRemovedChars.length > 0) {
+    for (const rmName of rawRemovedChars) {
+      normalizedCharList.push({ name: rmName, remove: true });
+    }
+  }
+
+  const filteredCharUpdates =
+    normalizedCharList.length > 0 || Array.isArray(rawCharUpdates) ? normalizedCharList : undefined;
 
   const rawEvents = obj.true_event_log_additions ?? obj.trueEventLogAdditions ?? obj.events;
   const normalizedEvents = Array.isArray(rawEvents)

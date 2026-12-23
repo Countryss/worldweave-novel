@@ -84,12 +84,21 @@ export const SmartInputBar: React.FC<SmartInputBarProps> = ({ onOpenSettings }) 
     }
   };
 
-  // Characters present in current scene or recently met for quick one-tap chips
+  // Characters present in current scene or recently met (excluding confirmed deceased/departed)
+  const inactiveNames = new Set(
+    activeStory.currentState.characters
+      .filter((c) => (c.status ?? 'active') !== 'active' && c.observedStatusKnown !== false)
+      .flatMap((c) => [c.name, ...(c.aliases ?? [])])
+  );
   const activeNpcNames = Array.from(
     new Set([
-      ...activeStory.currentState.observedStatus.activeNpcs,
+      ...activeStory.currentState.observedStatus.activeNpcs.filter((n) => !inactiveNames.has(n)),
       ...activeStory.currentState.characters
-        .filter((c) => c.met)
+        .filter(
+          (c) =>
+            c.met &&
+            !((c.status ?? 'active') !== 'active' && c.observedStatusKnown !== false)
+        )
         .slice(0, 5)
         .map((c) => c.name),
     ])

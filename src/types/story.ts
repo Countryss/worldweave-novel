@@ -13,9 +13,19 @@ export interface ProtagonistProfile {
   notes: string;
 }
 
+export type CharacterStatus = 'active' | 'deceased' | 'departed';
+
 export interface Character {
   id: string;
   name: string;
+  /** Former names, temporary titles, or aliases (e.g. "名もなき騎士") to prevent duplicate splits */
+  aliases?: string[];
+  /** Lifecycle status; omitted means 'active' for backward compatibility */
+  status?: CharacterStatus;
+  /** Optional concise note when deceased/departed (e.g. "王都防衛戦で戦死") */
+  statusNote?: string;
+  /** Fog of War flag: whether protagonist knows the character is deceased/departed (default true when status != active) */
+  observedStatusKnown?: boolean;
   gender: Gender;
   skills: Skill[];
   affinity: number; // -100 to +100

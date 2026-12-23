@@ -2,15 +2,20 @@ import React, { useState } from 'react';
 import {
   BookmarkPlus,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Compass,
   Eye,
+  GitMerge,
   Heart,
   Loader2,
   MapPin,
+  Pencil,
   Plus,
   RefreshCw,
   Shield,
+  Skull,
   Sparkles,
   Trash2,
   Users,
@@ -18,9 +23,16 @@ import {
 } from 'lucide-react';
 import { useStoryStore } from '../../store/useStoryStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
-import { describeSkillLevel } from '../../lib/engine/ledgerMerger';
+import {
+  deleteCharacterInState,
+  describeSkillLevel,
+  isCharacterObservedInactive,
+  mergeCharactersInState,
+  renameCharacterInState,
+  setCharacterStatusInState,
+} from '../../lib/engine/ledgerMerger';
 import { optimizeWorldSettings } from '../../lib/engine/settingOptimizer';
-import type { CausalityStatus } from '../../types/story';
+import type { CausalityStatus, Character, CharacterStatus } from '../../types/story';
 
 interface StatusPanelProps {
   onCloseMobile?: () => void;
@@ -41,6 +53,11 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
     text: string;
   } | null>(null);
   const [optimizingLore, setOptimizingLore] = useState(false);
+  const [managingCharId, setManagingCharId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [statusNoteDraft, setStatusNoteDraft] = useState('');
+  const [showInactiveChars, setShowInactiveChars] = useState(false);
 
   const showNotice = (
     text: string,
@@ -198,6 +215,70 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
   const visibleCharacters = settings.godMode
     ? state.characters
     : state.characters.filter((c) => c.met);
+
+  const activeCharacters = visibleCharacters.filter((c) => !isCharacterObservedInactive(c));
+  const inactiveCharacters = visibleCharacters.filter((c) => isCharacterObservedInactive(c));
+
+  const openManageChar = (char: Character) => {
+    if (managingCharId === char.id) {
+      setManagingCharId(null);
+      return;
+    }
+    setManagingCharId(char.id);
+    setRenameDraft(char.name);
+    setStatusNoteDraft(char.statusNote ?? '');
+    const firstOther = state.characters.find((c) => c.id !== char.id);
+    setMergeTargetId(firstOther?.id ?? '');
+  };
+
+  const handleRenameChar = async (char: Character) => {
+    const nextName = renameDraft.trim();
+    if (!nextName || nextName === char.name.trim()) return;
+    await updateCurrentWorldState((s) => renameCharacterInState(s, char.id, nextName));
+    setManagingCharId(null);
+    showNotice(`「${char.name}」を「${nextName}」へ改名しました（旧称を保持）`, 'success', 5000);
+  };
+
+  const handleMergeChar = async (sourceChar: Character) => {
+    if (!mergeTargetId || mergeTargetId === sourceChar.id) return;
+    const targetChar = state.characters.find((c) => c.id === mergeTargetId);
+    if (!targetChar) return;
+    if (
+      !window.confirm(
+        `「${sourceChar.name}」を「${targetChar.name}」に同一人物として統合しますか？\n（技能・旧称・履歴を引き継ぎ、「${sourceChar.name}」の重複カードを削除します）`
+      )
+    ) {
+      return;
+    }
+    await updateCurrentWorldState((s) => mergeCharactersInState(s, targetChar.id, sourceChar.id));
+    setManagingCharId(null);
+    showNotice(`「${sourceChar.name}」を「${targetChar.name}」に統合しました`, 'success', 5000);
+  };
+
+  const handleChangeCharStatus = async (char: Character, nextStatus: CharacterStatus) => {
+    await updateCurrentWorldState((s) =>
+      setCharacterStatusInState(s, char.id, nextStatus, statusNoteDraft)
+    );
+    setManagingCharId(null);
+    if (nextStatus === 'deceased') {
+      setShowInactiveChars(true);
+      showNotice(`「${char.name}」を故人として整理しました`, 'success', 5000);
+    } else if (nextStatus === 'departed') {
+      setShowInactiveChars(true);
+      showNotice(`「${char.name}」を退場済みとして整理しました`, 'success', 5000);
+    } else {
+      showNotice(`「${char.name}」を生存（活動中）へ戻しました`, 'success', 5000);
+    }
+  };
+
+  const handleDeleteChar = async (char: Character) => {
+    if (!window.confirm(`人物「${char.name}」を状況ウィンドウから完全に削除しますか？`)) {
+      return;
+    }
+    await updateCurrentWorldState((s) => deleteCharacterInState(s, char.id));
+    setManagingCharId(null);
+    showNotice(`「${char.name}」を削除しました`, 'success', 5000);
+  };
 
   const filteredEvents = state.trueEventLog.filter((ev) => {
     if (eventFilter === 'all') return true;
@@ -378,87 +459,306 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
             </section>
 
             {/* Characters (Observed view) */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-                <span className="flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5" />
-                  関わった人物 ({visibleCharacters.length})
-                </span>
-              </div>
+            {(() => {
+              const renderCharacterCard = (char: Character, muted = false) => {
+                const isSameSex =
+                  (protagonistGender === 'male' && char.gender === 'male') ||
+                  (protagonistGender === 'female' && char.gender === 'female');
+                const isPositive = char.affinity >= 20;
+                const isNegative = char.affinity <= -15;
+                const isManaging = managingCharId === char.id;
+                const otherChars = state.characters.filter((c) => c.id !== char.id);
+                const lifecycleStatus = char.status ?? 'active';
+                const hiddenInactiveInGodMode =
+                  settings.godMode &&
+                  lifecycleStatus !== 'active' &&
+                  char.observedStatusKnown === false;
 
-              {visibleCharacters.length === 0 ? (
-                <p className="text-xs text-slate-500 py-2">まだ観測した人物はいません。</p>
-              ) : (
-                <div className="space-y-2.5">
-                  {visibleCharacters.map((char) => {
-                    const isSameSex =
-                      (protagonistGender === 'male' && char.gender === 'male') ||
-                      (protagonistGender === 'female' && char.gender === 'female');
-                    const isPositive = char.affinity >= 20;
-                    const isNegative = char.affinity <= -15;
-
-                    return (
-                      <div
-                        key={char.id}
-                        className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-semibold text-sm text-slate-100 truncate">
-                              {char.name}
-                            </span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                              {char.gender === 'male' ? '男' : char.gender === 'female' ? '女' : '他'}
-                            </span>
-                          </div>
-                          <span
-                            className={`text-xs font-semibold flex items-center gap-1 shrink-0 ${
-                              isNegative
-                                ? 'text-rose-400'
-                                : isPositive
-                                  ? isSameSex
-                                    ? 'text-sky-400'
-                                    : 'text-pink-400'
-                                  : 'text-slate-400'
-                            }`}
-                          >
-                            {isPositive && !isSameSex ? (
-                              <Heart className="w-3 h-3 fill-current" />
-                            ) : (
-                              <Shield className="w-3 h-3" />
-                            )}
-                            {char.affinity > 0 ? `+${char.affinity}` : char.affinity}
+                return (
+                  <div
+                    key={char.id}
+                    className={`rounded-xl border p-3 space-y-1.5 ${
+                      muted
+                        ? 'bg-slate-900/45 border-slate-800/70 opacity-85'
+                        : 'bg-slate-900/80 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <span
+                          className={`font-semibold text-sm truncate ${
+                            muted ? 'text-slate-300' : 'text-slate-100'
+                          }`}
+                        >
+                          {char.name}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                          {char.gender === 'male' ? '男' : char.gender === 'female' ? '女' : '他'}
+                        </span>
+                        {lifecycleStatus === 'deceased' && char.observedStatusKnown !== false && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-950/70 border border-rose-500/35 text-rose-300 flex items-center gap-0.5">
+                            <Skull className="w-2.5 h-2.5" />
+                            故人
                           </span>
+                        )}
+                        {lifecycleStatus === 'departed' && char.observedStatusKnown !== false && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                            退場
+                          </span>
+                        )}
+                        {hiddenInactiveInGodMode && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 text-purple-200">
+                            {lifecycleStatus === 'deceased' ? '裏:故人' : '裏:退場'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`text-xs font-semibold flex items-center gap-1 ${
+                            isNegative
+                              ? 'text-rose-400'
+                              : isPositive
+                                ? isSameSex
+                                  ? 'text-sky-400'
+                                  : 'text-pink-400'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {isPositive && !isSameSex ? (
+                            <Heart className="w-3 h-3 fill-current" />
+                          ) : (
+                            <Shield className="w-3 h-3" />
+                          )}
+                          {char.affinity > 0 ? `+${char.affinity}` : char.affinity}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openManageChar(char)}
+                          className={`p-1 rounded-md border transition-colors ${
+                            isManaging
+                              ? 'bg-indigo-600/35 border-indigo-500/50 text-indigo-200'
+                              : 'bg-slate-800/70 border-slate-700/70 text-slate-400 hover:text-slate-200'
+                          }`}
+                          title="統合・改名・死亡/退場・削除"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {char.aliases && char.aliases.length > 0 && (
+                      <div className="text-[10px] text-slate-500">
+                        旧称: {char.aliases.join(' / ')}
+                      </div>
+                    )}
+
+                    {char.statusNote &&
+                      lifecycleStatus !== 'active' &&
+                      (char.observedStatusKnown !== false || settings.godMode) && (
+                        <div className="text-[11px] text-amber-300/90 bg-slate-950/60 border border-slate-800 rounded px-2 py-1">
+                          経緯: {char.statusNote}
+                        </div>
+                      )}
+
+                    {char.skills.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {char.skills.map((sk) => (
+                          <span
+                            key={sk.name}
+                            className="px-1.5 py-0.5 rounded bg-indigo-950/60 border border-indigo-500/25 text-[10px] text-indigo-200"
+                            title={describeSkillLevel(sk.level)}
+                          >
+                            {sk.name} Lv.{sk.level}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <p className="text-[11px] text-slate-300 leading-snug">{char.affinityLabel}</p>
+
+                    <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-800/70 space-y-0.5">
+                      <div>所在（観測）: {char.observedLocation || '不明'}</div>
+                      <div>状況: {char.observedState}</div>
+                    </div>
+
+                    {/* Inline Organize Drawer: Rename / Merge / Status / Delete */}
+                    {isManaging && (
+                      <div className="mt-2 pt-2.5 border-t border-indigo-500/30 space-y-2.5 bg-slate-950/70 -mx-1 px-2.5 py-2 rounded-lg">
+                        <div className="text-[10px] font-semibold text-indigo-300">
+                          人物データの整理
                         </div>
 
-                        {char.skills.length > 0 && (
-                          <div className="flex flex-wrap gap-1">
-                            {char.skills.map((sk) => (
-                              <span
-                                key={sk.name}
-                                className="px-1.5 py-0.5 rounded bg-indigo-950/60 border border-indigo-500/25 text-[10px] text-indigo-200"
-                                title={describeSkillLevel(sk.level)}
+                        {/* Rename */}
+                        <div className="space-y-1">
+                          <label className="text-[10px] text-slate-400 block">
+                            名前変更（旧名は自動保持）
+                          </label>
+                          <div className="flex gap-1">
+                            <input
+                              type="text"
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              className="flex-1 min-w-0 rounded bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                              placeholder="新しい名前"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleRenameChar(char)}
+                              disabled={!renameDraft.trim() || renameDraft.trim() === char.name}
+                              className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-[10px] text-white font-medium shrink-0"
+                            >
+                              変更
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Merge into another character */}
+                        {otherChars.length > 0 && (
+                          <div className="space-y-1">
+                            <label className="text-[10px] text-slate-400 flex items-center gap-1">
+                              <GitMerge className="w-3 h-3 text-sky-400" />
+                              同一人物として統合（このカードを統合先へ吸収）
+                            </label>
+                            <div className="flex gap-1">
+                              <select
+                                value={mergeTargetId}
+                                onChange={(e) => setMergeTargetId(e.target.value)}
+                                className="flex-1 min-w-0 rounded bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-sky-500"
                               >
-                                {sk.name} Lv.{sk.level}
-                              </span>
-                            ))}
+                                {otherChars.map((oc) => (
+                                  <option key={oc.id} value={oc.id}>
+                                    → {oc.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => void handleMergeChar(char)}
+                                className="px-2 py-1 rounded bg-sky-700 hover:bg-sky-600 text-[10px] text-white font-medium shrink-0"
+                              >
+                                統合
+                              </button>
+                            </div>
                           </div>
                         )}
 
-                        <p className="text-[11px] text-slate-300 leading-snug">
-                          {char.affinityLabel}
-                        </p>
+                        {/* Lifecycle Status */}
+                        <div className="space-y-1">
+                          <label className="text-[10px] text-slate-400 block">
+                            状態切替（故人・退場は別欄へ整理）
+                          </label>
+                          <input
+                            type="text"
+                            value={statusNoteDraft}
+                            onChange={(e) => setStatusNoteDraft(e.target.value)}
+                            className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-indigo-500"
+                            placeholder="経緯メモ（任意・例: 城門の戦いで戦死）"
+                          />
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                ['active', '生存'],
+                                ['deceased', '故人'],
+                                ['departed', '退場'],
+                              ] as const
+                            ).map(([stKey, label]) => (
+                              <button
+                                key={stKey}
+                                type="button"
+                                onClick={() => void handleChangeCharStatus(char, stKey)}
+                                className={`py-1 rounded text-[10px] font-medium border transition-colors ${
+                                  lifecycleStatus === stKey
+                                    ? stKey === 'deceased'
+                                      ? 'bg-rose-900/60 border-rose-500/60 text-rose-100'
+                                      : stKey === 'departed'
+                                        ? 'bg-slate-700 border-slate-500 text-white'
+                                        : 'bg-emerald-900/60 border-emerald-500/60 text-emerald-100'
+                                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
 
-                        <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-800/70 space-y-0.5">
-                          <div>所在（観測）: {char.observedLocation || '不明'}</div>
-                          <div>状況: {char.observedState}</div>
+                        {/* Delete */}
+                        <div className="pt-1 border-t border-slate-800 flex justify-between items-center">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteChar(char)}
+                            className="text-[10px] text-rose-400 hover:text-rose-300 flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            この人物を削除
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManagingCharId(null)}
+                            className="text-[10px] text-slate-400 hover:text-slate-200"
+                          >
+                            閉じる
+                          </button>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+                    )}
+                  </div>
+                );
+              };
+
+              return (
+                <>
+                  <section className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+                      <span className="flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5" />
+                        関わった人物 ({activeCharacters.length})
+                      </span>
+                      {visibleCharacters.length > 0 && (
+                        <span className="text-[10px] text-slate-500">鉛筆で統合・改名・整理</span>
+                      )}
+                    </div>
+
+                    {activeCharacters.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-2">
+                        {inactiveCharacters.length > 0
+                          ? '現在活動中の観測人物はいません。'
+                          : 'まだ観測した人物はいません。'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {activeCharacters.map((char) => renderCharacterCard(char, false))}
+                      </div>
+                    )}
+                  </section>
+
+                  {inactiveCharacters.length > 0 && (
+                    <section className="space-y-2 pt-1 border-t border-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={() => setShowInactiveChars((v) => !v)}
+                        className="w-full flex items-center justify-between text-xs font-medium text-slate-400 hover:text-slate-200 py-1 transition-colors"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <Skull className="w-3.5 h-3.5 text-slate-500" />
+                          故人・退場した人物 ({inactiveCharacters.length})
+                        </span>
+                        {showInactiveChars ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {showInactiveChars && (
+                        <div className="space-y-2">
+                          {inactiveCharacters.map((char) => renderCharacterCard(char, true))}
+                        </div>
+                      )}
+                    </section>
+                  )}
+                </>
+              );
+            })()}
           </>
         )}
 
@@ -600,10 +900,30 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
                     key={ch.id}
                     className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-1 text-[11px]"
                   >
-                    <div className="flex justify-between font-medium text-slate-200">
-                      <span>{ch.name}</span>
-                      <span className="text-purple-300">実所在: {ch.location}</span>
+                    <div className="flex justify-between gap-2 font-medium text-slate-200">
+                      <span className="flex items-center gap-1.5 flex-wrap">
+                        <span>{ch.name}</span>
+                        {ch.status === 'deceased' && (
+                          <span className="text-[10px] px-1 rounded bg-rose-950/70 border border-rose-500/40 text-rose-300">
+                            {ch.observedStatusKnown === false ? '裏:故人' : '故人'}
+                          </span>
+                        )}
+                        {ch.status === 'departed' && (
+                          <span className="text-[10px] px-1 rounded bg-slate-800 text-slate-300">
+                            {ch.observedStatusKnown === false ? '裏:退場' : '退場'}
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-purple-300 shrink-0">実所在: {ch.location}</span>
                     </div>
+                    {ch.aliases && ch.aliases.length > 0 && (
+                      <div className="text-[10px] text-slate-500">
+                        旧称: {ch.aliases.join(' / ')}
+                      </div>
+                    )}
+                    {ch.statusNote && ch.status && ch.status !== 'active' && (
+                      <div className="text-[10px] text-rose-300/90">経緯: {ch.statusNote}</div>
+                    )}
                     <div className="text-slate-400">価値観: {ch.values}</div>
                     <div className="text-slate-400">目的: {ch.goals}</div>
                     <div className="text-slate-400">口調: {ch.speechStyle}</div>

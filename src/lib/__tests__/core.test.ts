@@ -646,6 +646,205 @@ describe('status update resilience & fallback synthesis', () => {
   });
 });
 
+describe('character lifecycle: identity reveal, duplicate merge, rename & deceased handling', () => {
+  it('renames temporary character in-place via merge_from and prevents future split when old alias is referenced', async () => {
+    const base = createBaseWorldState();
+    base.characters.push({
+      id: 'char_knight',
+      name: '名もなき騎士',
+      gender: 'male',
+      skills: [{ name: '剣術', level: 82 }],
+      affinity: 15,
+      affinityLabel: '正体不明の凄腕騎士',
+      location: '廃都の橋',
+      observedLocation: '廃都の橋',
+      values: '誇り高い',
+      goals: '主君の仇を追う',
+      speechStyle: '古風',
+      observedState: '兜で顔を隠している',
+      hiddenState: '実は元王宮騎士団長',
+      met: true,
+      lastSeenTurn: 1,
+    });
+    base.observedStatus.activeNpcs = ['名もなき騎士'];
+
+    // Turn 2: reveals true name "ガウェイン"
+    const revealOutput = step1OutputSchema.parse({
+      observed_status_update: {
+        current_location: '廃都の橋',
+        summary: '名もなき騎士が兜を脱ぎ、ガウェインと名乗った。',
+        active_npcs: ['名もなき騎士', 'ガウェイン'],
+      },
+      character_updates: [
+        {
+          name: 'ガウェイン',
+          merge_from: ['名もなき騎士'],
+          observed_state: '兜を外して名乗り出た',
+        },
+      ],
+    });
+
+    const { nextState: s2 } = applyStep1Update(base, revealOutput, 'male', 2);
+    expect(s2.characters.filter((c) => c.id === 'char_knight')).toHaveLength(1);
+    const gawain = s2.characters.find((c) => c.id === 'char_knight')!;
+    expect(gawain.name).toBe('ガウェイン');
+    expect(gawain.aliases).toContain('名もなき騎士');
+    expect(gawain.skills).toEqual([{ name: '剣術', level: 82 }]);
+    expect(gawain.affinity).toBe(15);
+    expect(s2.observedStatus.activeNpcs).toEqual(['ガウェイン']);
+
+    // Turn 3: if Step 1 accidentally uses the old alias "名もなき騎士", it updates ガウェイン without splitting
+    const aliasMention = step1OutputSchema.parse({
+      character_updates: [
+        {
+          name: '名もなき騎士',
+          observed_state: '剣を鞘に収めた',
+        },
+      ],
+    });
+    const { nextState: s3 } = applyStep1Update(s2, aliasMention, 'male', 3);
+    expect(s3.characters.filter((c) => c.name === '名もなき騎士')).toHaveLength(0);
+    const gawainAfter = s3.characters.find((c) => c.id === 'char_knight')!;
+    expect(gawainAfter.name).toBe('ガウェイン');
+    expect(gawainAfter.observedState).toBe('剣を鞘に収めた');
+  });
+
+  it('merges already-split duplicate characters into one and records removedCharacterIds for rewind', async () => {
+    const { applyDeltaToState } = await import('../engine/ledgerMerger');
+    const base = createBaseWorldState();
+    base.characters.push(
+      {
+        id: 'char_old',
+        name: '名もなき騎士',
+        gender: 'male',
+        skills: [{ name: '剣術', level: 82 }],
+        affinity: 20,
+        affinityLabel: '頼れる無名の騎士',
+        location: '黒猫亭',
+        observedLocation: '黒猫亭',
+        values: '誇り高い',
+        goals: '仇討ち',
+        speechStyle: '古風',
+        observedState: '無言で立つ',
+        hiddenState: '王家の秘密を知る',
+        met: true,
+        lastSeenTurn: 1,
+      },
+      {
+        id: 'char_new',
+        name: 'ガウェイン',
+        gender: 'male',
+        skills: [{ name: '馬術', level: 70 }],
+        affinity: 30,
+        affinityLabel: '元騎士団長',
+        location: '黒猫亭',
+        observedLocation: '黒猫亭',
+        values: '独自の価値観で行動する',
+        goals: '不明',
+        speechStyle: '自然な口調',
+        observedState: '名乗った直後',
+        hiddenState: '',
+        met: true,
+        lastSeenTurn: 2,
+      }
+    );
+    base.observedStatus.activeNpcs = ['名もなき騎士', 'ガウェイン'];
+
+    const mergeOutput = step1OutputSchema.parse({
+      character_merges: [{ from: '名もなき騎士', to: 'ガウェイン' }],
+    });
+
+    const { nextState, delta } = applyStep1Update(base, mergeOutput, 'male', 3);
+    expect(nextState.characters.some((c) => c.id === 'char_old')).toBe(false);
+    expect(delta.removedCharacterIds).toEqual(['char_old']);
+
+    const merged = nextState.characters.find((c) => c.id === 'char_new')!;
+    expect(merged.aliases).toContain('名もなき騎士');
+    expect(merged.skills.map((s) => s.name).sort()).toEqual(['剣術', '馬術']);
+    expect(merged.values).toBe('誇り高い');
+    expect(merged.hiddenState).toBe('王家の秘密を知る');
+    expect(nextState.observedStatus.activeNpcs).toEqual(['ガウェイン']);
+
+    // Verify rewind reconstruction via applyDeltaToState matches
+    const reconstructed = applyDeltaToState(base, delta);
+    expect(reconstructed.characters.some((c) => c.id === 'char_old')).toBe(false);
+    expect(reconstructed.characters.find((c) => c.id === 'char_new')?.aliases).toContain(
+      '名もなき騎士'
+    );
+  });
+
+  it('handles deceased/departed status with Fog of War and supports manual UI state helpers', async () => {
+    const {
+      deleteCharacterInState,
+      isCharacterObservedInactive,
+      mergeCharactersInState,
+      renameCharacterInState,
+      setCharacterStatusInState,
+    } = await import('../engine/ledgerMerger');
+
+    const base = createBaseWorldState();
+    base.observedStatus.activeNpcs = ['山田'];
+
+    // Observed death removes from activeNpcs and marks observed inactive
+    const deathOutput = step1OutputSchema.parse({
+      character_updates: [
+        {
+          name: '山田',
+          status: '死亡',
+          status_note: '港の襲撃で庇って絶命',
+        },
+      ],
+    });
+    const { nextState: deadState } = applyStep1Update(base, deathOutput, 'male', 4);
+    const yamadaDead = deadState.characters.find((c) => c.name === '山田')!;
+    expect(yamadaDead.status).toBe('deceased');
+    expect(yamadaDead.statusNote).toBe('港の襲撃で庇って絶命');
+    expect(isCharacterObservedInactive(yamadaDead)).toBe(true);
+    expect(deadState.observedStatus.activeNpcs).not.toContain('山田');
+
+    // Hidden death (Fog of War): status is deceased, but observedStatusKnown is false
+    const hiddenDeathOutput = step1OutputSchema.parse({
+      character_updates: [
+        {
+          name: '山田',
+          status: 'deceased',
+          status_note: '遠方で暗殺された',
+          observed_status_known: false,
+        },
+      ],
+    });
+    const { nextState: hiddenDeadState } = applyStep1Update(base, hiddenDeathOutput, 'male', 4);
+    const yamadaHidden = hiddenDeadState.characters.find((c) => c.name === '山田')!;
+    expect(yamadaHidden.status).toBe('deceased');
+    expect(isCharacterObservedInactive(yamadaHidden)).toBe(false);
+
+    // Manual helpers: rename, merge, setStatus, delete
+    const charId = base.characters[0].id;
+    const renamed = renameCharacterInState(base, charId, '山田太郎');
+    expect(renamed.characters[0].name).toBe('山田太郎');
+    expect(renamed.characters[0].aliases).toContain('山田');
+    expect(renamed.observedStatus.activeNpcs).toEqual(['山田太郎']);
+
+    renamed.characters.push({
+      ...renamed.characters[0],
+      id: 'c_dup',
+      name: '謎の大工',
+      aliases: undefined,
+    });
+    const manualMerged = mergeCharactersInState(renamed, charId, 'c_dup');
+    expect(manualMerged.characters).toHaveLength(1);
+    expect(manualMerged.characters[0].aliases).toContain('謎の大工');
+
+    const departed = setCharacterStatusInState(manualMerged, charId, 'departed', '旅立った');
+    expect(departed.characters[0].status).toBe('departed');
+    expect(departed.observedStatus.activeNpcs).toEqual([]);
+
+    const deleted = deleteCharacterInState(departed, charId);
+    expect(deleted.characters).toHaveLength(0);
+  });
+});
+
+
 
 
 
