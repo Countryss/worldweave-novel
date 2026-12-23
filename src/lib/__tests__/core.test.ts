@@ -844,6 +844,93 @@ describe('character lifecycle: identity reveal, duplicate merge, rename & deceas
   });
 });
 
+describe('character physicalTraits bulleted memo', () => {
+  it('parses bulleted/array physical_traits, merges incrementally without erasing prior traits, refines matching prefixes, and injects into Step 2 prompt', async () => {
+    const { updateCharacterPhysicalTraitsInState } = await import('../engine/ledgerMerger');
+    const { buildStep2Messages } = await import('../engine/prompts');
+
+    const base = createBaseWorldState();
+
+    // Turn 1: create character with string bulleted physical_traits
+    const t1 = step1OutputSchema.parse({
+      character_updates: [
+        {
+          name: 'セツナ',
+          gender: '女性',
+          physical_traits: '・身長: 約165cm\n・スリーサイズ: B88/W57/H86\n・腰まである銀髪と紅い瞳',
+          observed_state: '焚き火を見つめている',
+        },
+      ],
+    });
+    const { nextState: s1 } = applyStep1Update(base, t1, 'male', 1);
+    const setsuna1 = s1.characters.find((c) => c.name === 'セツナ')!;
+    expect(setsuna1.physicalTraits).toEqual([
+      '身長: 約165cm',
+      'スリーサイズ: B88/W57/H86',
+      '腰まである銀髪と紅い瞳',
+    ]);
+
+    // Turn 2: refine height prefix and append a newly revealed scar without losing three sizes or hair/eye trait
+    const t2 = step1OutputSchema.parse({
+      character_updates: [
+        {
+          name: 'セツナ',
+          physical_traits: ['身長: 166cm', '右肩に古い剣傷'],
+        },
+      ],
+    });
+    const { nextState: s2 } = applyStep1Update(s1, t2, 'male', 2);
+    const setsuna2 = s2.characters.find((c) => c.name === 'セツナ')!;
+    expect(setsuna2.physicalTraits).toEqual([
+      '身長: 166cm',
+      'スリーサイズ: B88/W57/H86',
+      '腰まである銀髪と紅い瞳',
+      '右肩に古い剣傷',
+    ]);
+
+    // Step 2 prompt receives physicalTraits for consistent prose
+    const story: Story = {
+      id: 'st_phys',
+      title: 'テスト',
+      genre: 'fantasy',
+      synopsis: '',
+      protagonist: { name: 'カイト', gender: 'male', description: '', skills: [], notes: '' },
+      initialState: s2,
+      currentState: s2,
+      messages: [],
+      totalUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCostUsd: 0 },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      revision: 1,
+    };
+    const step2Msgs = buildStep2Messages(
+      story,
+      {
+        scene_goal: '会話',
+        allowed_facts: [],
+        forbidden_leaks: [],
+        tone_and_pacing: '自然',
+        active_characters: ['セツナ'],
+      },
+      parseUserInput('「傷が痛むか？」', 'action'),
+      []
+    );
+    expect(step2Msgs[1].content).toContain('スリーサイズ: B88/W57/H86');
+    expect(step2Msgs[1].content).toContain('右肩に古い剣傷');
+
+    // Manual edit helper updates traits cleanly
+    const edited = updateCharacterPhysicalTraitsInState(s2, setsuna2.id, [
+      '・身長: 166cm',
+      '- 左手薬指に銀の指輪跡',
+    ]);
+    expect(edited.characters.find((c) => c.id === setsuna2.id)?.physicalTraits).toEqual([
+      '身長: 166cm',
+      '左手薬指に銀の指輪跡',
+    ]);
+  });
+});
+
+
 
 
 

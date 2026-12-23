@@ -180,11 +180,70 @@ function findMatchingCharacterIndex(characters: Character[], rawName: string): n
 }
 
 /**
+ * Merges immutable physical traits without erasing previously recorded traits.
+ * If an incoming item shares a "key: value" prefix (e.g. "身長:", "スリーサイズ:"), it replaces the older entry cleanly.
+ */
+export function mergePhysicalTraits(
+  existing?: string[],
+  incoming?: string[]
+): string[] | undefined {
+  const clean = (s: string) => s.replace(/^[\s・•\-*●]+/, '').trim();
+  const extractKey = (s: string): string | null => {
+    const m = s.match(/^([^:：]{1,16})[:：]/);
+    return m ? m[1].trim().toLowerCase() : null;
+  };
+
+  const result: string[] = [];
+  for (const raw of existing ?? []) {
+    const item = clean(raw);
+    if (item && !result.includes(item)) result.push(item);
+  }
+
+  for (const raw of incoming ?? []) {
+    const item = clean(raw);
+    if (!item) continue;
+    if (result.includes(item)) continue;
+    const key = extractKey(item);
+    if (key) {
+      const sameKeyIdx = result.findIndex((r) => extractKey(r) === key);
+      if (sameKeyIdx !== -1) {
+        result[sameKeyIdx] = item;
+        continue;
+      }
+    }
+    result.push(item);
+  }
+
+  return result.length > 0 ? result : undefined;
+}
+
+/**
+ * Manual UI helper: sets a character's bulleted physical traits memo directly.
+ */
+export function updateCharacterPhysicalTraitsInState(
+  state: WorldState,
+  charId: string,
+  traits: string[]
+): WorldState {
+  const next = cloneWorldState(state);
+  const idx = next.characters.findIndex((c) => c.id === charId);
+  if (idx === -1) return next;
+
+  const cleaned = mergePhysicalTraits(undefined, traits);
+  next.characters[idx] = {
+    ...next.characters[idx],
+    physicalTraits: cleaned,
+  };
+  return next;
+}
+
+/**
  * Combines a source duplicate character into a target character record.
  */
 function combineCharacterRecords(target: Character, source: Character): Character {
   const skills = mergeSkillArrays(source.skills, target.skills);
   const aliases = mergeAliases(target.name, target.aliases, source.aliases, [source.name]);
+  const physicalTraits = mergePhysicalTraits(source.physicalTraits, target.physicalTraits);
   const pickText = (primary: string, secondary: string, genericSet: string[] = []) => {
     const p = primary.trim();
     const s = secondary.trim();
@@ -196,6 +255,7 @@ function combineCharacterRecords(target: Character, source: Character): Characte
   return {
     ...target,
     aliases,
+    physicalTraits,
     status: target.status ?? source.status,
     statusNote: target.statusNote || source.statusNote,
     observedStatusKnown: target.observedStatusKnown ?? source.observedStatusKnown,
@@ -474,6 +534,7 @@ export function applyStep1Update(
         ...prev,
         name: canonicalName,
         aliases: mergeAliases(canonicalName, prev.aliases, absorbedAliases),
+        physicalTraits: mergePhysicalTraits(prev.physicalTraits, cu.physical_traits),
         status: nextStatus,
         statusNote: nextStatusNote,
         observedStatusKnown: nextObservedKnown,
@@ -507,6 +568,7 @@ export function applyStep1Update(
         id: genId('char'),
         name: trimmedName,
         aliases: mergeAliases(trimmedName, absorbedAliases),
+        physicalTraits: mergePhysicalTraits(undefined, cu.physical_traits),
         status: nextStatus,
         statusNote: nextStatus && nextStatus !== 'active' ? cu.status_note?.trim() : undefined,
         observedStatusKnown:

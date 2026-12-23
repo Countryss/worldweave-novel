@@ -434,6 +434,7 @@ function summarizeWorldStateChanges(prev: WorldState, next: WorldState): string[
       old.name !== ch.name ||
       (old.status ?? 'active') !== (ch.status ?? 'active') ||
       (old.statusNote ?? '') !== (ch.statusNote ?? '') ||
+      (old.physicalTraits ?? []).join('|') !== (ch.physicalTraits ?? []).join('|') ||
       old.affinity !== ch.affinity ||
       old.affinityLabel !== ch.affinityLabel ||
       old.observedLocation !== ch.observedLocation ||

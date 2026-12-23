@@ -28,6 +28,7 @@ interface GenreTemplate {
   initialNpc: {
     name: string;
     gender: Gender;
+    physicalTraits?: string[];
     skillName: string;
     skillLevel: number;
     affinity: number;
@@ -58,6 +59,7 @@ const TEMPLATES: GenreTemplate[] = [
     initialNpc: {
       name: '山田',
       gender: 'male',
+      physicalTraits: ['身長: 178cm', '体格: がっしりした職人の体躯', '特徴: 無精髭と日焼けした太い腕'],
       skillName: '大工',
       skillLevel: 70,
       affinity: -10,
@@ -86,6 +88,11 @@ const TEMPLATES: GenreTemplate[] = [
     initialNpc: {
       name: '佐伯 玲奈',
       gender: 'female',
+      physicalTraits: [
+        '身長: 164cm',
+        'スリーサイズ: B86/W58/H87',
+        '髪・瞳: 肩で切り揃えた黒髪と涼しげな切れ長の瞳',
+      ],
       skillName: '経理・情報収集',
       skillLevel: 75,
       affinity: 5,
@@ -114,6 +121,7 @@ const TEMPLATES: GenreTemplate[] = [
     initialNpc: {
       name: 'カイン',
       gender: 'male',
+      physicalTraits: ['身長: 175cm', '体格: 細身で俊敏', '特徴: 左こめかみに旧式データ端子と淡い銀髪'],
       skillName: '情報屋',
       skillLevel: 80,
       affinity: 0,
@@ -139,6 +147,7 @@ const TEMPLATES: GenreTemplate[] = [
     initialNpc: {
       name: '',
       gender: 'female',
+      physicalTraits: [],
       skillName: '',
       skillLevel: 50,
       affinity: 0,
@@ -302,12 +311,12 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
         provider: settings.step1.provider,
         temperature: 0.75,
         maxTokens: 2200,
-        jsonMode: true,
+        jsonMode: !/gemma-4/i.test(settings.step1.model),
         messages: [
           {
             role: 'system',
             content:
-              'あなたは自律世界小説のシナリオ設計者です。ユーザーのテーマから、現実的でシビアな初期設定をJSONのみで出力してください。キー: title, synopsis, worldTime, location, openingSummary, lore (string[]), npc (配列ではなく単一オブジェクト: {name, gender ("male"|"female"|"other"), skillName, skillLevel (1-100), affinity (-100..100), affinityLabel, values, goals, speechStyle, observedState, hiddenState})',
+              'あなたは自律世界小説のシナリオ設計者です。ユーザーのテーマから、現実的でシビアな初期設定をJSONのみで出力してください。キー: title, synopsis, worldTime, location, openingSummary, lore (string[]), npc (配列ではなく単一オブジェクト: {name, gender ("male"|"female"|"other"), physicalTraits (身長・スリーサイズ・髪色/瞳色・体格・傷跡など不変的な身体的特徴の箇条書きstring[]), skillName, skillLevel (1-100), affinity (-100..100), affinityLabel, values, goals, speechStyle, observedState, hiddenState})',
           },
           {
             role: 'user',
@@ -345,11 +354,16 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
         createdTurn: 0,
       }));
 
+    const cleanedNpcTraits = (npc.physicalTraits ?? [])
+      .map((t) => t.replace(/^[\s・•\-*●]+/, '').trim())
+      .filter(Boolean);
+
     const characters = npc.name.trim()
       ? [
           {
             id: `char_init_1`,
             name: npc.name.trim(),
+            physicalTraits: cleanedNpcTraits.length > 0 ? cleanedNpcTraits : undefined,
             gender: npc.gender,
             skills: npc.skillName.trim()
               ? [{ name: npc.skillName.trim(), level: npc.skillLevel }]
@@ -754,6 +768,23 @@ export const NewScenarioModal: React.FC<NewScenarioModalProps> = ({ onClose }) =
                 value={npc.hiddenState}
                 onChange={(e) => setNpc({ ...npc, hiddenState: e.target.value })}
                 className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                身体的特徴メモ（箇条書き・1行1項目：身長・スリーサイズ・髪色/瞳色など）
+              </label>
+              <textarea
+                rows={2}
+                placeholder={'身長: 165cm\nスリーサイズ: B88/W58/H86\n黒髪ロング・左鎖骨に古傷'}
+                value={(npc.physicalTraits ?? []).join('\n')}
+                onChange={(e) =>
+                  setNpc({
+                    ...npc,
+                    physicalTraits: e.target.value.split('\n'),
+                  })
+                }
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100 leading-snug"
               />
             </div>
           </div>

@@ -26,6 +26,8 @@ export interface Character {
   statusNote?: string;
   /** Fog of War flag: whether protagonist knows the character is deceased/departed (default true when status != active) */
   observedStatusKnown?: boolean;
+  /** Immutable physical traits memo (bulleted list: height, three sizes, hair/eye color, scars, build, etc.) */
+  physicalTraits?: string[];
   gender: Gender;
   skills: Skill[];
   affinity: number; // -100 to +100

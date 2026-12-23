@@ -157,6 +157,44 @@ function normalizeCharacterStatus(val: unknown): 'active' | 'deceased' | 'depart
   return undefined;
 }
 
+function normalizePhysicalTraits(val: unknown): string[] | undefined {
+  if (val === undefined || val === null) return undefined;
+  const cleanItem = (s: string) =>
+    s
+      .replace(/^[\s・•\-*●▪︎▶︎>]+/, '')
+      .trim();
+
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed || /^(なし|無し|特記なし|不明|none|null)$/i.test(trimmed)) return undefined;
+    const parts = trimmed
+      .split(/\r?\n|[；;]|(?:\s*[・•]\s*)/)
+      .map(cleanItem)
+      .filter((s) => Boolean(s) && !/^(なし|無し|特記なし|none|null)$/i.test(s));
+    return parts.length > 0 ? Array.from(new Set(parts)) : undefined;
+  }
+
+  if (Array.isArray(val)) {
+    const parts = val
+      .flatMap((item) => {
+        if (typeof item === 'string') return item.split(/\r?\n/);
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const o = item as Record<string, unknown>;
+          const label = toOptionalNonEmptyString(o.label ?? o.key ?? o.name);
+          const value = toOptionalNonEmptyString(o.value ?? o.content ?? o.detail);
+          if (label && value) return [`${label}: ${value}`];
+          return [label ?? value ?? ''];
+        }
+        return [String(item ?? '')];
+      })
+      .map(cleanItem)
+      .filter((s) => Boolean(s) && !/^(なし|無し|特記なし|none|null)$/i.test(s));
+    return parts.length > 0 ? Array.from(new Set(parts)) : undefined;
+  }
+
+  return undefined;
+}
+
 const characterUpdateSchema = z.preprocess(
   (val) => {
     if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
@@ -189,6 +227,16 @@ const characterUpdateSchema = z.preprocess(
       obj.state ??
       (parsedLifecycleStatus ? undefined : obj.status);
 
+    const physicalTraits = normalizePhysicalTraits(
+      obj.physical_traits ??
+        obj.physicalTraits ??
+        obj.physical_notes ??
+        obj.physicalNotes ??
+        obj.body_traits ??
+        obj.bodyTraits ??
+        obj.appearance
+    );
+
     return {
       name: String(obj.name ?? '').trim(),
       merge_from: uniqueMergeFrom.length > 0 ? uniqueMergeFrom : undefined,
@@ -199,6 +247,7 @@ const characterUpdateSchema = z.preprocess(
       ),
       observed_status_known: observedStatusKnown,
       remove: remove || undefined,
+      physical_traits: physicalTraits,
       gender: normalizeGender(obj.gender),
       skills: normalizeSkillsList(obj.skills),
       affinity: parseAffinity(obj.affinity),
@@ -226,6 +275,7 @@ const characterUpdateSchema = z.preprocess(
     status_note: z.string().optional(),
     observed_status_known: z.boolean().optional(),
     remove: z.boolean().optional(),
+    physical_traits: z.array(z.string()).optional(),
     gender: z.enum(['male', 'female', 'other']).optional(),
     skills: z.array(skillSchema).optional(),
     affinity: z.number().min(-100).max(100).optional(),

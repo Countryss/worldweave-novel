@@ -30,6 +30,7 @@ import {
   mergeCharactersInState,
   renameCharacterInState,
   setCharacterStatusInState,
+  updateCharacterPhysicalTraitsInState,
 } from '../../lib/engine/ledgerMerger';
 import { optimizeWorldSettings } from '../../lib/engine/settingOptimizer';
 import type { CausalityStatus, Character, CharacterStatus } from '../../types/story';
@@ -57,6 +58,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
   const [renameDraft, setRenameDraft] = useState('');
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [statusNoteDraft, setStatusNoteDraft] = useState('');
+  const [traitsDraft, setTraitsDraft] = useState('');
   const [showInactiveChars, setShowInactiveChars] = useState(false);
 
   const showNotice = (
@@ -227,8 +229,21 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
     setManagingCharId(char.id);
     setRenameDraft(char.name);
     setStatusNoteDraft(char.statusNote ?? '');
+    setTraitsDraft((char.physicalTraits ?? []).join('\n'));
     const firstOther = state.characters.find((c) => c.id !== char.id);
     setMergeTargetId(firstOther?.id ?? '');
+  };
+
+  const handleSaveCharTraits = async (char: Character) => {
+    const lines = traitsDraft
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[\s・•\-*●]+/, '').trim())
+      .filter(Boolean);
+    await updateCurrentWorldState((s) =>
+      updateCharacterPhysicalTraitsInState(s, char.id, lines)
+    );
+    setManagingCharId(null);
+    showNotice(`「${char.name}」の身体的特徴メモを更新しました`, 'success', 5000);
   };
 
   const handleRenameChar = async (char: Character) => {
@@ -576,16 +591,55 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
 
                     <p className="text-[11px] text-slate-300 leading-snug">{char.affinityLabel}</p>
 
+                    {char.physicalTraits && char.physicalTraits.length > 0 && (
+                      <div className="rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-1.5 space-y-0.5">
+                        <div className="text-[10px] font-medium text-slate-400">
+                          身体的特徴メモ
+                        </div>
+                        <ul className="space-y-0.5 text-[11px] text-slate-300/95 leading-snug">
+                          {char.physicalTraits.map((trait, idx) => (
+                            <li key={`${char.id}_pt_${idx}`} className="flex items-start gap-1.5">
+                              <span className="text-indigo-400 shrink-0">・</span>
+                              <span className="break-words">{trait}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-800/70 space-y-0.5">
                       <div>所在（観測）: {char.observedLocation || '不明'}</div>
                       <div>状況: {char.observedState}</div>
                     </div>
 
-                    {/* Inline Organize Drawer: Rename / Merge / Status / Delete */}
+                    {/* Inline Organize Drawer: Rename / Traits / Merge / Status / Delete */}
                     {isManaging && (
                       <div className="mt-2 pt-2.5 border-t border-indigo-500/30 space-y-2.5 bg-slate-950/70 -mx-1 px-2.5 py-2 rounded-lg">
                         <div className="text-[10px] font-semibold text-indigo-300">
                           人物データの整理
+                        </div>
+
+                        {/* Physical Traits Memo */}
+                        <div className="space-y-1">
+                          <label className="text-[10px] text-slate-400 block">
+                            身体的特徴メモ（箇条書き・1行1項目：身長・スリーサイズ等）
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={traitsDraft}
+                            onChange={(e) => setTraitsDraft(e.target.value)}
+                            className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-100 leading-snug focus:outline-none focus:border-indigo-500"
+                            placeholder={'身長: 165cm\nスリーサイズ: B88/W58/H86\n黒髪ロング・左目下にほくろ'}
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveCharTraits(char)}
+                              className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-[10px] text-white font-medium"
+                            >
+                              特徴メモを保存
+                            </button>
+                          </div>
                         </div>
 
                         {/* Rename */}
@@ -923,6 +977,11 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ onCloseMobile }) => {
                     )}
                     {ch.statusNote && ch.status && ch.status !== 'active' && (
                       <div className="text-[10px] text-rose-300/90">経緯: {ch.statusNote}</div>
+                    )}
+                    {ch.physicalTraits && ch.physicalTraits.length > 0 && (
+                      <div className="text-slate-300">
+                        身体的特徴: {ch.physicalTraits.map((t) => `・${t}`).join(' ')}
+                      </div>
                     )}
                     <div className="text-slate-400">価値観: {ch.values}</div>
                     <div className="text-slate-400">目的: {ch.goals}</div>

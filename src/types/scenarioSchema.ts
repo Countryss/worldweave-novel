@@ -8,6 +8,22 @@ function normalizeGender(val: unknown): 'male' | 'female' | 'other' {
   return 'other';
 }
 
+function normalizeTraitsList(raw: unknown): string[] {
+  const clean = (s: string) => s.replace(/^[\s・•\-*●]+/, '').trim();
+  if (typeof raw === 'string') {
+    return raw
+      .split(/\r?\n|[；;]|(?:\s*[・•]\s*)/)
+      .map(clean)
+      .filter(Boolean);
+  }
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => clean(String(item ?? '')))
+      .filter(Boolean);
+  }
+  return [];
+}
+
 function normalizeNpc(raw: unknown): unknown {
   // Accept array ([{...}]) by taking the first element; empty array becomes undefined
   const candidate = Array.isArray(raw) ? raw[0] : raw;
@@ -25,6 +41,9 @@ function normalizeNpc(raw: unknown): unknown {
   return {
     name,
     gender: normalizeGender(obj.gender),
+    physicalTraits: normalizeTraitsList(
+      obj.physicalTraits ?? obj.physical_traits ?? obj.appearance
+    ),
     skillName: obj.skillName ?? obj.skill_name ?? firstSkill?.name ?? '一般技能',
     skillLevel: obj.skillLevel ?? obj.skill_level ?? firstSkill?.level ?? 60,
     affinity: obj.affinity ?? 0,
@@ -76,6 +95,7 @@ export const aiGeneratedScenarioSchema = z.preprocess(
       .object({
         name: z.string().min(1),
         gender: z.enum(['male', 'female', 'other']).default('female'),
+        physicalTraits: z.array(z.string()).default([]),
         skillName: z.string().default('一般技能'),
         skillLevel: z.coerce.number().min(1).max(100).catch(60),
         affinity: z.coerce.number().min(-100).max(100).catch(0),

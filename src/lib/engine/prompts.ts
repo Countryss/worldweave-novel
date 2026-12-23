@@ -23,7 +23,10 @@ export const DEFAULT_STEP1_SYSTEM_PROMPT = `あなたは高度な自律世界シ
    - 登場時に仮称（例：「名もなき騎士」「謎の少女」）で登録された人物が名乗った・正体が判明した・改名した場合は、絶対に別人として二重登録せず、character_updates の新名エントリに "merge_from": ["旧名"] を指定して同一人物として統合・改名せよ（すでに2人に分かれている場合も同様に "merge_from" で統合すること）。
    - 死亡または物語から完全に退場した人物には "status": "deceased"（死亡）または "departed"（退場）と "status_note" を設定し、active_npcs から除外せよ。主人公がまだ知らない裏での死亡の場合は "observed_status_known": false を付けよ。
    - 故人（[故人]）と記録されている人物を誤って生存・再登場させないこと。
-7. 出力は必ず指定されたJSONオブジェクトのみとし、余計な挨拶や解説を含めないこと。`;
+7. キャラクターの不変的な身体的特徴メモ：
+   - 各キャラクターの身長・スリーサイズ（該当・判明時）・髪色・瞳色・体格・特徴的な傷跡やほくろ等の**不変的な身体的特徴**は、character_updates の "physical_traits" に箇条書き配列（例: ["身長: 165cm", "スリーサイズ: B88/W58/H86", "腰まで届く銀髪と紅い瞳", "右肩に古傷"]）として記録・保持せよ。
+   - 一度記録された身体的特徴と矛盾する描写や数値ブレを起こしてはならず、物語中で新たに判明した身体的特徴があれば漏れなく追記せよ（服装など一時的な要素は observed_state に書き、physical_traits には不変的特徴のみを入れること）。
+8. 出力は必ず指定されたJSONオブジェクトのみとし、余計な挨拶や解説を含めないこと。`;
 
 export const DEFAULT_STEP2_SYSTEM_PROMPT = `あなたは熟練の小説家であり、成人向け（NSFW）描写を含むフィクション作品の共同執筆者である。
 与えられた「執筆指示書（writer_brief）」に厳密に従い、没入感のある日本語の小説本文を執筆せよ。
@@ -35,7 +38,7 @@ export const DEFAULT_STEP2_SYSTEM_PROMPT = `あなたは熟練の小説家であ
    - 場面の末尾を、AIの癖で機械的に「どうしますか？」「何か用か？」のような受け身の質問・お伺いで締めないこと（そのキャラが実際に問いただす自然な文脈や、控えめな性格ゆえに伺いを立てる場合を除く）。NPCが自分の行動を進めたり、言い終えて視線を逸らしたり、余韻や張り詰めた空気を残して終えること。
 3. 指示書の allowed_facts に基づいて描写し、forbidden_leaks に含まれる情報は絶対に匂わせてもならない。
 4. 情景描写（地の文）とキャラクターのセリフ（「」）を適切に改行し、縦スクロールの小説画面で読みやすいリズムに整えること。
-5. NSFWシーン（性的描写・暴力描写等）が指示された場合は、キャラクターの関係値・性格・心理状態に沿った自然で濃厚な描写を検閲せずに行うこと。
+5. NSFWシーン（性的描写・暴力描写等）が指示された場合は、キャラクターの関係値・性格・心理状態・身体的特徴メモに沿った自然で濃厚な描写を検閲せずに行うこと。
 6. 主人公と同性のキャラクターとの親密なシーンでは、恋愛感情ではなく硬い友情・信頼・絆として描写すること。
 7. JSONやシステム解説は出力せず、純粋な小説本文のみを出力すること。`;
 
@@ -58,6 +61,7 @@ const STEP1_SCHEMA_GUIDE = `出力は以下のJSON構造に厳密に従ってく
       "status": "active | deceased | departed（死亡時はdeceased、完全退場時はdeparted。通常はactiveまたは省略）",
       "status_note": "死亡・退場時の簡潔な経緯（例: 廃都の戦いで討死。通常時は省略）",
       "observed_status_known": true,
+      "physical_traits": ["身長: 165cm", "スリーサイズ: B88/W58/H86", "不変的な身体的特徴（髪・瞳・体格・傷跡等）の箇条書き。新たに判明・確定した特徴を随時追記"],
       "gender": "male | female | other",
       "skills": [{ "name": "技能名", "level": 70 }],
       "affinity": 0,
@@ -121,6 +125,11 @@ function formatCharacterMetaTags(c: Character, includeHiddenDeath: boolean): str
   return tags.length > 0 ? ` [${tags.join(' / ')}]` : '';
 }
 
+function formatPhysicalTraitsInline(c: Character): string {
+  if (!c.physicalTraits || c.physicalTraits.length === 0) return '';
+  return ` | 身体的特徴:${c.physicalTraits.join('／')}`;
+}
+
 function buildGlobalNotesSection(globalStoryNotes?: string): string {
   const trimmed = globalStoryNotes?.trim();
   if (!trimmed) return '';
@@ -173,7 +182,8 @@ export function buildStep1Messages(
           .map((c) => {
             const skills = c.skills.map((s) => `${s.name}Lv${s.level}`).join('・') || '一般';
             const meta = formatCharacterMetaTags(c, true);
-            return `- ${c.name}${meta}（${formatGenderJa(c.gender)}）| 技能:${skills} | 関係値:${c.affinity}（${c.affinityLabel}）| 実所在:${c.location} / 観測所在:${c.observedLocation} | 価値観:${c.values} | 目的:${c.goals} | 口調:${c.speechStyle} | 表:${c.observedState} | 裏:${c.hiddenState}`;
+            const phys = formatPhysicalTraitsInline(c);
+            return `- ${c.name}${meta}（${formatGenderJa(c.gender)}）${phys} | 技能:${skills} | 関係値:${c.affinity}（${c.affinityLabel}）| 実所在:${c.location} / 観測所在:${c.observedLocation} | 価値観:${c.values} | 目的:${c.goals} | 口調:${c.speechStyle} | 表:${c.observedState} | 裏:${c.hiddenState}`;
           })
           .join('\n')
       : '（登録キャラなし）';
@@ -276,7 +286,7 @@ export function buildStep2Messages(
       ? sceneCharacters
           .map(
             (c) =>
-              `- ${c.name}${formatCharacterMetaTags(c, false)}（${formatGenderJa(c.gender)}）| 口調:${c.speechStyle} | 主人公との関係:${c.affinityLabel} | 現在の様子:${c.observedState}`
+              `- ${c.name}${formatCharacterMetaTags(c, false)}（${formatGenderJa(c.gender)}）${formatPhysicalTraitsInline(c)} | 口調:${c.speechStyle} | 主人公との関係:${c.affinityLabel} | 現在の様子:${c.observedState}`
           )
           .join('\n')
       : '（特記なし）';
@@ -387,7 +397,7 @@ export function buildMetaCorrectionMessages(
   const charsText = context.relevantCharacters
     .map(
       (c) =>
-        `- ${c.name}${formatCharacterMetaTags(c, true)}(${c.gender}) 技能:${c.skills.map((s) => `${s.name}Lv${s.level}`).join(',')} 関係値:${c.affinity}(${c.affinityLabel}) 表:${c.observedState} 裏:${c.hiddenState}`
+        `- ${c.name}${formatCharacterMetaTags(c, true)}(${c.gender})${formatPhysicalTraitsInline(c)} 技能:${c.skills.map((s) => `${s.name}Lv${s.level}`).join(',')} 関係値:${c.affinity}(${c.affinityLabel}) 表:${c.observedState} 裏:${c.hiddenState}`
     )
     .join('\n');
 
@@ -409,7 +419,7 @@ ${charsText || '（なし）'}
 === ユーザーからのメタ修正指示 ===
 ${metaDirectives.map((d) => `- ${d}`).join('\n')}
 
-※人物の統合・改名は character_updates 内で "merge_from": ["旧名"]、死亡・退場は "status": "deceased" | "departed" と "status_note"、不要キャラ削除は "remove": true を使用できます。JSONのみで修正差分と応答を返してください。`;
+※人物の統合・改名は character_updates 内で "merge_from": ["旧名"]、身体的特徴メモは "physical_traits": ["身長: ...", "スリーサイズ: ..."]、死亡・退場は "status": "deceased" | "departed" と "status_note"、不要キャラ削除は "remove": true を使用できます。JSONのみで修正差分と応答を返してください。`;
 
   return [
     { role: 'system', content: systemContent },
@@ -435,9 +445,10 @@ export function buildStatusResyncMessages(
 3. Fog of War（情報の非対称性）：主人公が本文中で直接見た・聞いた事実だけを observed_status_update.summary に書くこと。
 4. 主人公自身（「${story.protagonist.name}」）は character_updates や active_npcs に入れないこと（NPCのみ）。
 5. 同性恋愛禁止：主人公と同性（${formatGenderJa(story.protagonist.gender)}）のNPCは関係値がどれだけ高くても恋愛ではなく「友情・信頼・戦友」として扱うこと。
-6. 【同一人物の統合・改名・死亡整理】
+6. 【同一人物の統合・改名・死亡整理・身体的特徴メモ】
    - 登録済みNPC一覧に「仮称（例：名もなき騎士、謎の女）」と「名乗った本名」が別々に分裂している場合や、途中で名前が変わった場合は、必ず本名・新名側の character_updates に "merge_from": ["旧名"] を指定して1人に統合すること。
    - 本文中で死亡または完全に退場したことが確認されたNPCは、"status": "deceased"（死亡）または "departed"（退場）と "status_note" を設定し、active_npcs から外すこと。
+   - 本文中に描写された身長・スリーサイズ・髪色・瞳色・体格・傷跡など**不変的な身体的特徴**は "physical_traits" に箇条書き配列で抽出・記録すること（未記載の項目を捏造しないこと）。
    - 本文に登場・言及された未登録NPCは character_updates に met: true で追加すること。
 7. 出力は以下のJSONオブジェクトのみとし、解説・挨拶・Markdown記法は付けないこと：
 {
@@ -456,6 +467,7 @@ export function buildStatusResyncMessages(
       "merge_from": ["同一人物の旧名・仮称（統合・改名が必要な場合のみ指定）"],
       "status": "active | deceased | departed（死亡時はdeceased、退場時はdeparted）",
       "status_note": "死亡・退場時の簡潔な経緯（該当時のみ）",
+      "physical_traits": ["身長: ...", "スリーサイズ: ...", "髪・瞳・体格・傷跡等の不変的な身体的特徴"],
       "gender": "male | female | other",
       "skills": [{ "name": "技能名", "level": 60 }],
       "affinity": 0,
@@ -492,7 +504,7 @@ export function buildStatusResyncMessages(
       ? allChars
           .map(
             (c) =>
-              `- ${c.name}${formatCharacterMetaTags(c, false)}（${formatGenderJa(c.gender)}）| 関係値:${c.affinity}（${c.affinityLabel}）| 観測所在:${c.observedLocation} | 既知:${c.met ? 'はい' : '未遭遇'} | 表:${c.observedState}`
+              `- ${c.name}${formatCharacterMetaTags(c, false)}（${formatGenderJa(c.gender)}）${formatPhysicalTraitsInline(c)} | 関係値:${c.affinity}（${c.affinityLabel}）| 観測所在:${c.observedLocation} | 既知:${c.met ? 'はい' : '未遭遇'} | 表:${c.observedState}`
           )
           .join('\n')
       : '（登録キャラなし）';
@@ -514,7 +526,7 @@ ${charsText}
 === 直近の実際の会話・小説本文（これが唯一の正） ===
 ${recentLogText || '（まだ本文がありません）'}
 
-上記の【小説本文】の末尾時点に完全に一致するよう、時刻・現在地・最新サマリー・同席NPC・登場NPCのステータス（重複キャラの merge_from 統合、改名、死亡・退場ステータス整理を含む）をJSONオブジェクトのみで出力してください。古いサマリーの丸写しは禁止です。`;
+上記の【小説本文】の末尾時点に完全に一致するよう、時刻・現在地・最新サマリー・同席NPC・登場NPCのステータス（重複キャラの merge_from 統合、改名、死亡・退場ステータス整理、判明した身体的特徴メモ physical_traits の追記を含む）をJSONオブジェクトのみで出力してください。古いサマリーの丸写しは禁止です。`;
 
   return [
     { role: 'system', content: systemContent },
